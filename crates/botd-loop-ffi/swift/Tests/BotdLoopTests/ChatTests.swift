@@ -1,7 +1,7 @@
 // A chat through the Swift package, against a local OpenAI-compatible
 // server: the answer streams, and the app's own tool runs.
 
-import Bitloop
+import BotdLoop
 import Foundation
 import Network
 import XCTest

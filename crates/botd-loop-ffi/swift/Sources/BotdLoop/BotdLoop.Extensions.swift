@@ -38,7 +38,7 @@ extension Agent {
     }
 
     /// Sends `text` and streams what the turn does, until the model answers
-    /// without a tool call. The stream throws a `BitloopError` when the
+    /// without a tool call. The stream throws a `BotdLoopError` when the
     /// turn fails. Leaving the loop early, or cancelling its task, cancels
     /// the turn.
     ///

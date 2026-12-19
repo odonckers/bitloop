@@ -1,18 +1,18 @@
-//! Bitloop for other languages: an agent that chats with a model provider,
+//! botd-loop for other languages: an agent that chats with a model provider,
 //! keeps the conversation in a file the app names, and offers the app's own
 //! tools to the model.
 //!
-//! This is a thin layer over the `bitloop` crate, exported with UniFFI. It
+//! This is a thin layer over the `botd-loop` crate, exported with UniFFI. It
 //! reaches only the provider's `base_url`. It reads no botd file, runs no
 //! command, and offers no tool but the ones the app hands it.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use bitloop::{Conversation, Host, Stop, ToolCall};
+use botd_loop::{Conversation, Host, Stop, ToolCall};
 use tokio_util::sync::CancellationToken;
 
-uniffi::setup_scaffolding!("bitloop");
+uniffi::setup_scaffolding!("botd_loop");
 
 /// The wire format a provider's API speaks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, uniffi::Enum)]
@@ -24,7 +24,7 @@ pub enum Api {
     Openai,
 }
 
-impl From<Api> for bitloop::Api {
+impl From<Api> for botd_loop::Api {
     fn from(api: Api) -> Self {
         match api {
             Api::Mistral => Self::Mistral,
@@ -34,7 +34,7 @@ impl From<Api> for bitloop::Api {
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error, uniffi::Error)]
-pub enum BitloopError {
+pub enum BotdLoopError {
     /// The turn was cancelled.
     #[error("the turn was interrupted")]
     Interrupted,
@@ -53,7 +53,7 @@ pub enum BitloopError {
     Invalid { message: String },
 }
 
-impl From<Stop> for BitloopError {
+impl From<Stop> for BotdLoopError {
     fn from(stop: Stop) -> Self {
         match stop {
             Stop::Interrupted => Self::Interrupted,
@@ -66,7 +66,7 @@ impl From<Stop> for BitloopError {
 /// is sent only to `base_url`, and never printed.
 #[derive(uniffi::Object)]
 pub struct Provider {
-    inner: bitloop::Provider,
+    inner: botd_loop::Provider,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -75,26 +75,30 @@ impl Provider {
     /// no key, or an empty one, requests carry no `Authorization` header,
     /// as a local server wants.
     #[uniffi::constructor(default(key = None))]
-    pub fn new(api: Api, base_url: String, key: Option<String>) -> Result<Arc<Self>, BitloopError> {
+    pub fn new(
+        api: Api,
+        base_url: String,
+        key: Option<String>,
+    ) -> Result<Arc<Self>, BotdLoopError> {
         let client = reqwest::Client::builder()
             .build()
-            .map_err(|e| BitloopError::Invalid {
+            .map_err(|e| BotdLoopError::Invalid {
                 message: format!("the HTTP client could not start: {e}"),
             })?;
-        let key = key.and_then(bitloop::Key::new);
+        let key = key.and_then(botd_loop::Key::new);
         Ok(Arc::new(Self {
-            inner: bitloop::Provider::new(api.into(), base_url, key, client),
+            inner: botd_loop::Provider::new(api.into(), base_url, key, client),
         }))
     }
 
     /// The ids of the models the provider lists, sorted. For Mistral only
     /// those that can call tools.
-    pub async fn models(&self) -> Result<Vec<String>, BitloopError> {
+    pub async fn models(&self) -> Result<Vec<String>, BotdLoopError> {
         let models = self
             .inner
             .models(&[])
             .await
-            .map_err(|message| BitloopError::Failed { message })?;
+            .map_err(|message| BotdLoopError::Failed { message })?;
         Ok(models.into_iter().map(|m| m.id).collect())
     }
 }
@@ -126,23 +130,23 @@ fn step(step: usize) -> u32 {
     u32::try_from(step).unwrap_or(u32::MAX)
 }
 
-impl From<bitloop::Event> for Event {
-    fn from(event: bitloop::Event) -> Self {
+impl From<botd_loop::Event> for Event {
+    fn from(event: botd_loop::Event) -> Self {
         match event {
-            bitloop::Event::Text { step: n, text } => Self::Text {
+            botd_loop::Event::Text { step: n, text } => Self::Text {
                 step: step(n),
                 text,
             },
-            bitloop::Event::Reasoning { step: n, text } => Self::Reasoning {
+            botd_loop::Event::Reasoning { step: n, text } => Self::Reasoning {
                 step: step(n),
                 text,
             },
-            bitloop::Event::Usage(usage) => Self::Usage {
+            botd_loop::Event::Usage(usage) => Self::Usage {
                 input_tokens: usage.input_tokens,
                 cache_read_tokens: usage.cache_read_tokens,
                 output_tokens: usage.output_tokens,
             },
-            bitloop::Event::Reply {
+            botd_loop::Event::Reply {
                 step: n,
                 text,
                 reasoning,
@@ -194,7 +198,7 @@ pub trait ToolHandler: Send + Sync {
 /// the app's tools if it has any. One turn runs at a time.
 #[derive(uniffi::Object)]
 pub struct Agent {
-    provider: bitloop::Provider,
+    provider: botd_loop::Provider,
     model: Mutex<String>,
     system: String,
     tools: Option<Arc<dyn ToolHandler>>,
@@ -216,14 +220,14 @@ impl Agent {
         conversation_path: String,
         system: String,
         tools: Option<Arc<dyn ToolHandler>>,
-    ) -> Result<Arc<Self>, BitloopError> {
+    ) -> Result<Arc<Self>, BotdLoopError> {
         let path = PathBuf::from(conversation_path);
         let conversation = if path.exists() {
             Conversation::resume(path)
         } else {
             Conversation::create(path, &uuid::Uuid::new_v4().to_string(), "app")
         }
-        .map_err(|e| BitloopError::Conversation {
+        .map_err(|e| BotdLoopError::Conversation {
             message: e.to_string(),
         })?;
         let spent = CancellationToken::new();
@@ -246,11 +250,11 @@ impl Agent {
         &self,
         text: String,
         listener: Arc<dyn Listener>,
-    ) -> Result<(), BitloopError> {
+    ) -> Result<(), BotdLoopError> {
         let mut conversation = self
             .conversation
             .try_lock()
-            .map_err(|_| BitloopError::Busy)?;
+            .map_err(|_| BotdLoopError::Busy)?;
         let cancel = CancellationToken::new();
         *self.cancel.lock().unwrap_or_else(PoisonError::into_inner) = cancel.clone();
         let offered = match &self.tools {
@@ -261,20 +265,20 @@ impl Agent {
             .iter()
             .map(|tool| {
                 let parameters = serde_json::from_str(&tool.parameters_json).map_err(|e| {
-                    BitloopError::Invalid {
+                    BotdLoopError::Invalid {
                         message: format!(
                             "tool `{}` has parameters that are not JSON: {e}",
                             tool.name
                         ),
                     }
                 })?;
-                Ok(bitloop::ToolDef {
+                Ok(botd_loop::ToolDef {
                     name: tool.name.clone(),
                     description: tool.description.clone(),
                     parameters,
                 })
             })
-            .collect::<Result<Vec<_>, BitloopError>>()?;
+            .collect::<Result<Vec<_>, BotdLoopError>>()?;
         let host = Turn {
             agent: self,
             offered: offered.into_iter().map(|t| t.name).collect(),
@@ -282,7 +286,7 @@ impl Agent {
             cancel: cancel.clone(),
         };
         let turn = uuid::Uuid::new_v4().to_string();
-        let ran = bitloop::run_turn(
+        let ran = botd_loop::run_turn(
             &self.provider,
             &host,
             &mut conversation,
@@ -338,7 +342,7 @@ impl Host for Turn<'_> {
         Vec::new()
     }
 
-    fn event(&self, event: bitloop::Event) -> impl Future<Output = ()> + Send {
+    fn event(&self, event: botd_loop::Event) -> impl Future<Output = ()> + Send {
         self.listener.on_event(event.into());
         std::future::ready(())
     }

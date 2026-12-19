@@ -5,8 +5,8 @@
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
-use bitloop_ffi::{
-    Agent, Api, BitloopError, Event, Listener, Provider, ToolDef, ToolHandler, ToolResult,
+use botd_loop_ffi::{
+    Agent, Api, BotdLoopError, Event, Listener, Provider, ToolDef, ToolHandler, ToolResult,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -291,10 +291,10 @@ async fn cancel_interrupts_a_turn_and_the_next_one_runs() {
     assert!(matches!(rx.recv().await, Some(Event::Text { .. })));
     assert_eq!(
         agent.send("Too soon".to_owned(), events.clone()).await,
-        Err(BitloopError::Busy)
+        Err(BotdLoopError::Busy)
     );
     agent.cancel();
-    assert_eq!(turn.await.unwrap(), Err(BitloopError::Interrupted));
+    assert_eq!(turn.await.unwrap(), Err(BotdLoopError::Interrupted));
 
     let (events, _rx) = Events::new();
     agent
@@ -331,7 +331,7 @@ async fn a_tool_whose_parameters_are_not_json_is_refused() {
     .unwrap();
     let (events, _rx) = Events::new();
     let sent = agent.send("Hi".to_owned(), events).await;
-    assert!(matches!(sent, Err(BitloopError::Invalid { message }) if message.contains("broken")));
+    assert!(matches!(sent, Err(BotdLoopError::Invalid { message }) if message.contains("broken")));
 }
 
 #[tokio::test]

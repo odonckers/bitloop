@@ -1,18 +1,18 @@
-# Bitloop for Swift
+# botd-loop for Swift and other languages
 
-Bitloop is botd's agent loop as a library. It sends a conversation to a model provider with your key, streams the reply, runs the tools the model calls, and asks again until the model is done. botd runs it as its own harness. This folder lets an iPhone or Mac app link it, so the app can chat with Mistral, Fireworks AI or any OpenAI-compatible server directly, with no daemon in between.
+botd-loop is botd's agent loop as a library. It sends a conversation to a model provider with your key, streams the reply, runs the tools the model calls, and asks again until the model is done. botd runs it as its own harness. This folder lets an iPhone or Mac app link it, so the app can chat with Mistral, Fireworks AI or any OpenAI-compatible server directly, with no daemon in between.
 
-The loop itself is the `bitloop` crate in [botd](https://github.com/odonckers/botd/tree/main/crates/bitloop). This folder holds only its bindings:
+The loop itself is the [`botd-loop`](../botd-loop) crate beside this one. This folder holds only its bindings:
 
-- `bitloop-ffi`, a Rust crate that wraps the loop for other languages with [UniFFI](https://github.com/mozilla/uniffi-rs). It depends on `bitloop` at a pinned botd commit, set in `Cargo.toml`.
-- The Swift package `Bitloop`, whose `Package.swift` is at the repository's root because SwiftPM needs it there. Its sources are in `swift/`.
+- `botd-loop-ffi`, a Rust crate that wraps the loop for other languages with [UniFFI](https://github.com/mozilla/uniffi-rs). It depends on `botd-loop` in this workspace.
+- The Swift package `BotdLoop`, whose `Package.swift` is at the repository's root because SwiftPM needs it there. Its sources are in `swift/`.
 
 The bindings reach only the provider's `base_url`. They read no botd file, run no command, and offer the model no tool but the ones your app hands them. There are no workspace tools, such as `bash` or file edits: a phone has no workspace.
 
 ## Swift
 
 ```swift
-import Bitloop
+import BotdLoop
 
 let agent = try Agent(
     provider: .mistral(key: key),
@@ -26,9 +26,9 @@ for try await event in agent.send("What does EADDRINUSE mean?") {
 }
 ```
 
-- `Provider(api:baseUrl:key:)` names a provider: `.mistral` or `.openai`, its address, and its key. `Provider.mistral(key:)` and `Provider.openai(baseURL:key:)` are shorthands. Keep the key in the Keychain and pass it in. Bitloop never stores it or prints it. `models()` lists the provider's models.
-- `Agent` holds one chat. Its conversation is a JSONL file at the path you choose: Bitloop starts it when the file is missing, and carries it on when it exists. The format is botd's [conversation file](https://github.com/odonckers/botd/blob/main/docs/specs/conversation.md).
-- `agent.send(_:)` runs one turn and streams its `Event`s: `.text` and `.reasoning` pieces as they arrive, `.usage` token counts, and `.reply` once a model call's whole reply is saved. It throws a `BitloopError` when the turn fails. One turn runs at a time.
+- `Provider(api:baseUrl:key:)` names a provider: `.mistral` or `.openai`, its address, and its key. `Provider.mistral(key:)` and `Provider.openai(baseURL:key:)` are shorthands. Keep the key in the Keychain and pass it in. botd-loop never stores it or prints it. `models()` lists the provider's models.
+- `Agent` holds one chat. Its conversation is a JSONL file at the path you choose: botd-loop starts it when the file is missing, and carries it on when it exists. The format is the [conversation file](../../docs/conversation.md).
+- `agent.send(_:)` runs one turn and streams its `Event`s: `.text` and `.reasoning` pieces as they arrive, `.usage` token counts, and `.reply` once a model call's whole reply is saved. It throws a `BotdLoopError` when the turn fails. One turn runs at a time.
 - `agent.cancel()` stops the running turn, and so does leaving the loop early. The conversation stays valid for the next turn.
 - `agent.setModel(model:)` changes the model, from the next model call.
 
@@ -61,11 +61,11 @@ The Rust crate builds and tests anywhere, in this folder:
 The Swift package needs macOS with Xcode. From the repository's root:
 
 ```sh
-bitloop/scripts/build-xcframework.sh
+crates/botd-loop-ffi/scripts/build-xcframework.sh
 swift test
 ```
 
-The script builds the library for iPhone, the iOS simulator and macOS, all on Apple silicon, generates the bindings, and writes `bitloop/build/BitloopFFI.xcframework` and `bitloop/swift/Sources/Bitloop/Generated/Bitloop.swift`. Git ignores both. To use the package from an app before it is released, add the local checkout as a package in Xcode after running the script.
+The script builds the library for iPhone, the iOS simulator and macOS, all on Apple silicon, generates the bindings, and writes `crates/botd-loop-ffi/build/BotdLoopFFI.xcframework` and `crates/botd-loop-ffi/swift/Sources/BotdLoop/Generated/BotdLoop.swift`. Git ignores both. To use the package from an app before it is released, add the local checkout as a package in Xcode after running the script.
 
 ## Releases
 
@@ -73,10 +73,10 @@ Nothing is released yet. A release will build the XCFramework on macOS, zip it, 
 
 ```swift
 .binaryTarget(
-    name: "BitloopFFI",
-    url: "https://github.com/odonckers/botd-sdk/releases/download/vX.Y.Z/BitloopFFI.xcframework.zip",
-    checksum: "<swift package compute-checksum BitloopFFI.xcframework.zip>"
+    name: "BotdLoopFFI",
+    url: "https://github.com/odonckers/botd-loop/releases/download/vX.Y.Z/BotdLoopFFI.xcframework.zip",
+    checksum: "<swift package compute-checksum BotdLoopFFI.xcframework.zip>"
 ),
 ```
 
-The same tag will hold the generated `Bitloop.swift`, so an app that adds the package by its git url builds without running anything.
+The same tag will hold the generated `BotdLoop.swift`, so an app that adds the package by its git url builds without running anything.

@@ -1,15 +1,15 @@
 [package]
-name = "bitloop-ffi"
-description = "Bitloop, botd's agent loop, for Swift and other languages through UniFFI"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.99"
-license = "MIT"
-repository = "https://github.com/odonckers/botd-sdk"
+name = "botd-loop-ffi"
+description = "botd-loop, botd's agent loop, for Swift and other languages through UniFFI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
 
 [lib]
-name = "bitloop_ffi"
+name = "botd_loop_ffi"
 crate-type = ["lib", "staticlib"]
 
 # Generates the Swift bindings from the built library:
@@ -24,8 +24,7 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 async-trait = "0.1.89"
-# The loop itself, at the botd commit these bindings follow.
-bitloop = { git = "https://github.com/odonckers/botd", rev = "75eb1adce96f786df8a1e51709f75e86e2654ab4" }
+botd-loop = { path = "../botd-loop", version = "0.1.0" }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 serde_json = "1.0.157"
 thiserror = "2.0.18"
@@ -37,8 +36,3 @@ uuid = { version = "1.29.3", default-features = false, features = ["std", "v4"] 
 [dev-dependencies]
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
-
-[profile.release]
-lto = true
-codegen-units = 1
-strip = "debuginfo"

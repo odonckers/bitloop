@@ -6,10 +6,13 @@ botd's own agent loop as a library: it sends a conversation to a model's chat co
 | --- | --- |
 | [`botd-loop`](crates/botd-loop) | The loop, model providers, and conversations kept as JSONL files |
 | [`botd-loop-tools`](crates/botd-loop-tools) | Workspace tools for the loop (read, grep, find, ls, edit, write, fetch) with their guards |
+| [`botd-loop-ffi`](crates/botd-loop-ffi) | The loop for Swift and other languages through UniFFI, and the Swift package `BotdLoop` (`Package.swift`) |
 
 ## Use
 
 Implement `Host` to pick the model, run each tool call and see what the turn does, then call `run_turn` with a `Conversation` and a `Provider`. `crates/botd-loop/tests/turn.rs` runs a whole turn with no botd code.
+
+An iPhone or Mac app links the Swift package `BotdLoop`; [crates/botd-loop-ffi/README.md](crates/botd-loop-ffi/README.md) shows how.
 
 ## Conversations
 

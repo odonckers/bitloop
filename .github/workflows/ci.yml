@@ -24,5 +24,17 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features botd-loop-ffi/bindgen --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # The Swift bindings generate from the built library.
+      - run: crates/botd-loop-ffi/scripts/swift-bindings.sh
+
+  # The Swift package: the XCFramework, then a chat against a local server.
+  swift:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: crates/botd-loop-ffi/scripts/build-xcframework.sh
+      - run: swift test

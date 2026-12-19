@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/botd-loop", "crates/botd-loop-tools"]
+members = ["crates/botd-loop", "crates/botd-loop-tools", "crates/botd-loop-ffi"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,3 +19,9 @@ pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 must_use_candidate = "allow"
+
+# The static library the Swift package links.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "debuginfo"

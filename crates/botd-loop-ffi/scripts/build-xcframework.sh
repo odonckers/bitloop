@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds what the Swift package at the repository's root needs: the
-# XCFramework bitloop/build/BitloopFFI.xcframework, and the generated
-# bindings in bitloop/swift/Sources/Bitloop/Generated. Both are ignored by
+# XCFramework crates/botd-loop-ffi/build/BotdLoopFFI.xcframework, and the generated
+# bindings in crates/botd-loop-ffi/swift/Sources/BotdLoop/Generated. Both are ignored by
 # git. macOS with Xcode only.
 #
 # Slices: iPhone (arm64), the iOS simulator on Apple silicon (arm64), and
@@ -19,21 +19,21 @@ for target in "${targets[@]}"; do
     cargo build --locked --release --lib --target "$target"
 done
 
-lib=libbitloop_ffi.a
-scripts/swift-bindings.sh "target/aarch64-apple-darwin/release/$lib"
+lib=libbotd_loop_ffi.a
+scripts/swift-bindings.sh "../../target/aarch64-apple-darwin/release/$lib"
 
 headers=build/headers
-rm -rf "$headers" build/BitloopFFI.xcframework
+rm -rf "$headers" build/BotdLoopFFI.xcframework
 mkdir -p "$headers"
-cp build/swift/BitloopFFI.h build/swift/module.modulemap "$headers/"
+cp build/swift/BotdLoopFFI.h build/swift/module.modulemap "$headers/"
 
 args=()
 for target in "${targets[@]}"; do
-    args+=(-library "target/$target/release/$lib" -headers "$headers")
+    args+=(-library "../../target/$target/release/$lib" -headers "$headers")
 done
-xcodebuild -create-xcframework "${args[@]}" -output build/BitloopFFI.xcframework
+xcodebuild -create-xcframework "${args[@]}" -output build/BotdLoopFFI.xcframework
 
-generated=swift/Sources/Bitloop/Generated
+generated=swift/Sources/BotdLoop/Generated
 mkdir -p "$generated"
-cp build/swift/Bitloop.swift "$generated/"
-echo "Built bitloop/build/BitloopFFI.xcframework and bitloop/$generated/Bitloop.swift"
+cp build/swift/BotdLoop.swift "$generated/"
+echo "Built crates/botd-loop-ffi/build/BotdLoopFFI.xcframework and crates/botd-loop-ffi/$generated/BotdLoop.swift"
