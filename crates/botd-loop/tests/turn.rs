@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::future::{Future, ready};
 use std::sync::{Arc, Mutex};
 
-use bitloop::{
+use botd_loop::{
     Api, Conversation, Event, Host, Message, Provider, Stop, ToolCall, ToolDef, run_turn,
 };
 use serde_json::{Value, json};

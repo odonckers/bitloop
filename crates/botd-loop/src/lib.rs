@@ -1,4 +1,4 @@
-//! Bitloop, botd's agent loop as a library.
+//! botd-loop, botd's agent loop as a library.
 //!
 //! The loop sends a conversation to a model's chat completions API with the
 //! caller's key, streams the reply, has the caller run the tools the model
@@ -6,7 +6,7 @@
 //! is interrupted. It is modeled on pi's: one small loop, a handful of
 //! tools, and nothing hidden.
 //!
-//! Bitloop knows nothing of botd. The program that links it implements
+//! botd-loop knows nothing of botd. The program that links it implements
 //! [`Host`] to pick the model, run tools and see what the turn does, and
 //! keeps each conversation as a [`Conversation`] file.
 

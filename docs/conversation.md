@@ -1,11 +1,11 @@
 ---
 title: Conversation files
-description: The JSONL file Bitloop keeps a conversation in, so any program can read one, carry it on, roll it back or fork it.
+description: The JSONL file botd-loop keeps a conversation in, so any program can read one, carry it on, roll it back or fork it.
 ---
 
-> **Draft specification.** Conversation file version `1`. It can change before botd's first release. The reference implementation is the `bitloop` crate's `conversation` module.
+> **Draft specification.** Conversation file version `1`. It can change before botd's first release. The reference implementation is the `botd-loop` crate's `conversation` module.
 
-Bitloop keeps each conversation as a file of its own: plain JSONL, one entry per line, that a person can read and any program can write. botd keeps one per thread, under `$XDG_DATA_HOME/botd/conversations/<profile>/<id>.jsonl`. A phone app that links Bitloop keeps its own wherever it likes. The format is the same everywhere, so a conversation can move between programs.
+botd-loop keeps each conversation as a file of its own: plain JSONL, one entry per line, that a person can read and any program can write. botd keeps one per thread, under `$XDG_DATA_HOME/botd/conversations/<profile>/<id>.jsonl`. A phone app that links botd-loop keeps its own wherever it likes. The format is the same everywhere, so a conversation can move between programs.
 
 The shape follows pi's session files. Every entry names its parent, and the newest entry is the end of the conversation. Nothing is ever rewritten: a rollback is one more line that points back at an earlier entry.
 
@@ -29,7 +29,7 @@ The first line, and only the first.
 | --- | --- | --- |
 | `version` | integer | The file format's version: `1`. |
 | `conversation` | string | The conversation's id: 1 or more ASCII letters, digits and `-`, so it can only name a file in its folder. |
-| `thread` | string | Which thread of the program that keeps the file this conversation serves. Opaque to Bitloop. botd writes its thread id. |
+| `thread` | string | Which thread of the program that keeps the file this conversation serves. Opaque to botd-loop. botd writes its thread id. |
 
 ```json
 {"id":0,"parent":null,"type":"header","version":1,"conversation":"3f2b9c1e-8f8a-4c39-9d0e-2b7c1a4e5d6f","thread":"019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b"}
@@ -41,7 +41,7 @@ Marks where one of the program's turns starts. The turn's entries follow, up to 
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `turn` | string | The turn's id. Opaque to Bitloop. botd writes its turn id. |
+| `turn` | string | The turn's id. Opaque to botd-loop. botd writes its turn id. |
 
 ### `message`
 

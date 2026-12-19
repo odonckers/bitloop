@@ -1,6 +1,6 @@
 [package]
-name = "bitloop-tools"
-description = "Workspace tools for Bitloop: read, grep, find, ls, edit, write and fetch, with their guards"
+name = "botd-loop-tools"
+description = "Workspace tools for botd-loop: read, grep, find, ls, edit, write and fetch, with their guards"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

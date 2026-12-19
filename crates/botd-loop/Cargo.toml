@@ -1,6 +1,6 @@
 [package]
-name = "bitloop"
-description = "Bitloop, botd's agent loop as a library: a conversation, a model provider and a loop that runs tool calls"
+name = "botd-loop"
+description = "botd-loop, botd's agent loop as a library: a conversation, a model provider and a loop that runs tool calls"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
