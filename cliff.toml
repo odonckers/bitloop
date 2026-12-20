@@ -5,7 +5,7 @@
 header = """
 # Changelog
 
-Every release of botd, from its commits.\n
+Every release of botd-loop, from its commits.\n
 """
 body = """
 {% if version %}\

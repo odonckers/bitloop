@@ -1,0 +1,118 @@
+# Releases botd-loop. Run it by hand from main: Actions > Release > Run workflow.
+#
+# There is no release PR. Approving the `release` environment on the first job
+# is the go-ahead. That job then:
+#
+# 1. Sets the version and writes CHANGELOG.md with .github/scripts/version.sh.
+#    With no version given, git-cliff picks it from the commits.
+# 2. Commits it to main as "chore(release): vX.Y.Z", tags it, and pushes both
+#    with RELEASE_DEPLOY_KEY, the one key main's rules let through.
+#
+# The rest runs from that tag:
+#
+# 3. Creates the GitHub release with notes from git-cliff.
+# 4. Waits for a second approval of the `release` environment.
+# 5. Publishes botd-loop and botd-loop-tools to crates.io.
+#
+# The `release` environment, and the RELEASE_DEPLOY_KEY and
+# CARGO_REGISTRY_TOKEN secrets in it, come from odonckers/infra.
+
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version, such as 0.3.0. Leave empty to let git-cliff pick it.
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Commit and tag the version
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.commit.outputs.tag }}
+      version: ${{ steps.commit.outputs.version }}
+    steps:
+      - name: Only from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run releases from main."
+          exit 1
+      # Pushes over SSH with the release key, which may push to main.
+      - uses: actions/checkout@v7
+        with:
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: git-cliff
+      - id: commit
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          .github/scripts/version.sh ${VERSION:+"$VERSION"}
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          tag="v$version"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          git commit -am "chore(release): $tag"
+          git tag -a "$tag" -m "$version"
+          git push --atomic origin HEAD:main "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: GitHub release
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          fetch-depth: 0
+      - name: Notes
+        uses: orhun/git-cliff-action@v4
+        with:
+          args: --latest --strip header
+        env:
+          OUTPUT: notes.md
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          body_path: notes.md
+
+  crates:
+    name: Publish to crates.io
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - run: rustup toolchain install
+      - env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: .github/scripts/publish-crates.sh
