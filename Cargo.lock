@@ -166,7 +166,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "botd-loop"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "botd-loop-ffi"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "botd-loop",
@@ -196,7 +196,7 @@ dependencies = [
 
 [[package]]
 name = "botd-loop-tools"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "globset",
  "ignore",
