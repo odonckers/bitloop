@@ -17,13 +17,15 @@ async fn main() -> Result<(), String> {
     use uuid::Uuid;
     use workspace::Workspace;
 
-    const USAGE: &str = "code openai|mistral MODEL SOCKET SOURCE OUTPUT\nRead solution.py and test_solution.py. Use a new output directory outside SOURCE.";
+    const USAGE: &str = "code openai|mistral MODEL SOCKET SOURCE OUTPUT [--staged]\nRead solution.py and test_solution.py. Use a new output directory outside SOURCE.";
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["--help"] {
         println!("{USAGE}");
         return Ok(());
     }
-    let [api, model, path, root, output] = &args[..] else {
+    let staged = args.len() == 6 && args[5] == "--staged";
+    let positional = if staged { &args[..5] } else { &args[..] };
+    let [api, model, path, root, output] = positional else {
         return Err(USAGE.into());
     };
     let api = match api.as_str() {
@@ -52,6 +54,9 @@ async fn main() -> Result<(), String> {
     println!(
         "Review the task and selected snapshot. The local model may read both files and all test output. Check the files for secrets."
     );
+    if staged {
+        println!("Staged repair requires inspection and a failing test before editing.");
+    }
     for (label, text) in [
         ("Model", model.as_str()),
         ("Socket", path),
@@ -82,12 +87,16 @@ async fn main() -> Result<(), String> {
         "code",
     )
     .map_err(|_| "Cannot create conversation.")?;
-    let host = Coding::new(endpoint, workspace, dir)?;
+    let host = Coding::new(endpoint, workspace, dir, staged)?;
     run_turn(
         &provider,
         &host,
         &mut conversation,
-        host::INSTRUCTION,
+        if staged {
+            host::STAGED
+        } else {
+            host::INSTRUCTION
+        },
         &host::tools(),
         task,
         &Uuid::new_v4().to_string(),

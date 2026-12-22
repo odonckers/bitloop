@@ -44,3 +44,9 @@ cargo test --locked -p botd-loop-tools --lib sandbox::tests::real_ -- --ignored
 ```
 
 A test approval covers one execution. Repeated test calls without an intervening edit report the previous verdict without prompting or starting another process. Each accepted edit invalidates the verdict.
+
+## Repair in stages
+
+Append `--staged` after the output directory to require a failing baseline test before editing. The model first receives only the read tool. Once it reads both selected files, the next request offers only test. A failing result unlocks edit on the next request. One accepted edit requires a new test before another edit. A pass leaves no tools available for the final reply. Passing the baseline without a change produces no candidate.
+
+The host checks the current stage on every call. An edit bundled with an earlier test cannot use that test as approval. The result must first reach the model in a new request. Every test and edit still requires terminal confirmation. A failure includes the current solution and test output as untrusted tool data. Stop if the model gives up or the output cannot be verified independently.
