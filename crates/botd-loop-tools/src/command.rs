@@ -17,7 +17,8 @@ pub struct Ran {
     pub interrupted: bool,
 }
 
-/// What the model is told a command did.
+/// Returns the model-facing output and whether the command failed.
+/// Only an uninterrupted exit with code zero before the deadline succeeds.
 pub fn describe(ran: &Ran) -> (String, bool) {
     let (mut text, cut) = tail(&ran.output);
     if cut {
@@ -38,6 +39,9 @@ Command timed out after {} seconds",
         is_error = true;
     } else if let Some(code) = ran.exit_code.filter(|c| *c != 0) {
         let _ = write!(text, "\n\nCommand exited with code {code}");
+        is_error = true;
+    } else if ran.exit_code.is_none() {
+        text.push_str("\n\nCommand ended without an exit code");
         is_error = true;
     }
     if text.is_empty() {
