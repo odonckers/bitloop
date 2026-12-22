@@ -4,10 +4,11 @@
 //! tools never touch, secrets stripped from what a tool brings back, and a
 //! `fetch` kept off the local network.
 //!
-//! The tools run on a desktop or a server. Nothing here starts a process.
+//! Only the opt-in Linux sandbox starts a process. It runs a fixed test harness.
 
 pub mod command;
 pub mod fetch;
 pub mod files;
 pub mod guard;
 pub mod redact;
+pub mod sandbox;

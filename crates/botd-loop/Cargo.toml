@@ -18,6 +18,8 @@ tokio-util = { version = "0.7.20", default-features = false }
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v4"] }
 
 [dev-dependencies]
+botd-loop-tools = { path = "../botd-loop-tools" }
+rustix = { version = "1.1.6", features = ["fs", "termios", "process"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util"] }
 

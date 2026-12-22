@@ -1,0 +1,104 @@
+//! A local, owner-reviewed coding turn. Only the test tool starts a process.
+#[cfg(target_os = "linux")]
+mod host;
+#[cfg(target_os = "linux")]
+mod workspace;
+
+#[cfg(target_os = "linux")]
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), String> {
+    use botd_loop::{Api, Conversation, Provider, run_turn};
+    use host::{Coding, Endpoint, confirm, display, input};
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::DirBuilderExt as _;
+    use std::path::Path;
+    use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
+    use uuid::Uuid;
+    use workspace::Workspace;
+
+    const USAGE: &str = "code openai|mistral MODEL SOCKET SOURCE OUTPUT\nRead solution.py and test_solution.py. Use a new output directory outside SOURCE.";
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--help"] {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let [api, model, path, root, output] = &args[..] else {
+        return Err(USAGE.into());
+    };
+    let api = match api.as_str() {
+        "openai" => Api::Openai,
+        "mistral" => Api::Mistral,
+        _ => return Err(USAGE.into()),
+    };
+    let source = Path::new(root);
+    let dir = Path::new(output);
+    if source.canonicalize().as_deref().ok() != Some(source)
+        || !dir.is_absolute()
+        || dir.starts_with(source)
+        || dir
+            .parent()
+            .is_none_or(|parent| parent.canonicalize().as_deref().ok() != Some(parent))
+        || dir.try_exists().unwrap_or(true)
+    {
+        return Err(USAGE.into());
+    }
+    let endpoint = Endpoint::new(Path::new(path), model)?;
+    let workspace = Workspace::load(source)?;
+    let task = input("Task: ")?;
+    if task.trim().is_empty() {
+        return Err("A task is required.".into());
+    }
+    println!(
+        "Review the task and selected snapshot. The local model may read both files and all test output. Check the files for secrets."
+    );
+    for (label, text) in [
+        ("Model", model.as_str()),
+        ("Socket", path),
+        ("Task", &task),
+        ("Source", root),
+        ("Output", output),
+        ("solution.py", workspace.solution()),
+        ("test_solution.py", workspace.tests()),
+    ] {
+        println!("{label}  {}", display(text));
+    }
+    confirm("start")?;
+    DirBuilder::new()
+        .mode(0o700)
+        .create(dir)
+        .map_err(|_| "Cannot create private output.")?;
+    let client = reqwest::Client::builder()
+        .unix_socket(path.clone())
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(90))
+        .build()
+        .map_err(|_| "Cannot configure local provider.")?;
+    let provider = Provider::new(api, "http://localhost/v1".into(), None, client);
+    let mut conversation = Conversation::create(
+        dir.join("conversation.jsonl"),
+        &Uuid::new_v4().to_string(),
+        "code",
+    )
+    .map_err(|_| "Cannot create conversation.")?;
+    let host = Coding::new(endpoint, workspace, dir)?;
+    run_turn(
+        &provider,
+        &host,
+        &mut conversation,
+        host::INSTRUCTION,
+        &host::tools(),
+        task,
+        &Uuid::new_v4().to_string(),
+        &CancellationToken::new(),
+    )
+    .await
+    .map_err(|_| "Coding turn stopped. No candidate exported.")?;
+    host.export(dir)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() -> Result<(), String> {
+    Err("Isolated coding requires Linux and Bubblewrap.".into())
+}

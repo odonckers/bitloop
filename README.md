@@ -37,6 +37,10 @@ The OpenAI-compatible base URL should include the API version path. The client a
 
 Repeat with the same file to resume. Each request sends the active history to the selected endpoint. Use a separate file for each provider unless you intend to share that history. Keep plaintext files private and run one writer per file. A failed turn can leave its prompt on disk. Inspect the file before retrying.
 
+## Standalone coding evaluation
+
+On Debian Linux, [run a reviewed coding turn](docs/code.md) with a local model socket. The example reads a two-file snapshot, asks before each edit or test, runs Python unit tests in Bubblewrap and saves a tested candidate separately for review. It does not write to the original project.
+
 ## Conversations
 
 Each conversation is a plain JSONL file that a person can read and any program can carry on, roll back or fork. [docs/conversation.md](docs/conversation.md) specifies the format.
