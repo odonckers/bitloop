@@ -9,19 +9,21 @@ mod workspace;
 async fn main() -> Result<(), String> {
     use botd_loop::{Api, Conversation, Provider, run_turn};
     use host::{Coding, Endpoint, confirm, display, input};
-    use std::fs::DirBuilder;
-    use std::os::unix::fs::DirBuilderExt as _;
     use std::path::Path;
-    use std::time::Duration;
     use tokio_util::sync::CancellationToken;
     use uuid::Uuid;
     use workspace::Workspace;
 
-    const USAGE: &str = "code openai|mistral MODEL SOCKET SOURCE OUTPUT [--staged]\nRead solution.py and test_solution.py. Use a new output directory outside SOURCE.";
+    const USAGE: &str = "code openai|mistral MODEL SOCKET SOURCE OUTPUT [--staged]\ncode recover SOURCE OUTPUT\nRead solution.py and test_solution.py. Use a new output directory outside SOURCE.";
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["--help"] {
         println!("{USAGE}");
         return Ok(());
+    }
+    if let [command, root, output] = &args[..]
+        && command == "recover"
+    {
+        return host::recovery::recover(Path::new(root), Path::new(output));
     }
     let staged = args.len() == 6 && args[5] == "--staged";
     let positional = if staged { &args[..5] } else { &args[..] };
@@ -69,17 +71,9 @@ async fn main() -> Result<(), String> {
         println!("{label}  {}", display(text));
     }
     confirm("start")?;
-    DirBuilder::new()
-        .mode(0o700)
-        .create(dir)
-        .map_err(|_| "Cannot create private output.")?;
-    let client = reqwest::Client::builder()
-        .unix_socket(path.clone())
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(90))
-        .build()
-        .map_err(|_| "Cannot configure local provider.")?;
+    let locked = host::recovery::Output::create(dir)?;
+    let dir = locked.path();
+    let client = client(path)?;
     let provider = Provider::new(api, "http://localhost/v1".into(), None, client);
     let mut conversation = Conversation::create(
         dir.join("conversation.jsonl"),
@@ -87,7 +81,7 @@ async fn main() -> Result<(), String> {
         "code",
     )
     .map_err(|_| "Cannot create conversation.")?;
-    let host = Coding::new(endpoint, workspace, dir, staged)?;
+    let host = Coding::new(endpoint, workspace, dir, staged, source)?;
     run_turn(
         &provider,
         &host,
@@ -104,10 +98,22 @@ async fn main() -> Result<(), String> {
     )
     .await
     .map_err(|_| "Coding turn stopped. No candidate exported.")?;
+    locked.verify()?;
     host.export(dir)
 }
 
 #[cfg(not(target_os = "linux"))]
 fn main() -> Result<(), String> {
     Err("Isolated coding requires Linux and Bubblewrap.".into())
+}
+
+#[cfg(target_os = "linux")]
+fn client(path: &str) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .unix_socket(path.to_owned())
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(90))
+        .build()
+        .map_err(|_| "Cannot configure local provider.".into())
 }

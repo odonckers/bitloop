@@ -50,3 +50,15 @@ A test approval covers one execution. Repeated test calls without an intervening
 Append `--staged` after the output directory to require a failing baseline test before editing. The model first receives only the read tool. Once it reads both selected files, the next request offers only test. A failing result unlocks edit on the next request. One accepted edit requires a new test before another edit. A pass leaves no tools available for the final reply. Passing the baseline without a change produces no candidate.
 
 The host checks the current stage on every call. An edit bundled with an earlier test cannot use that test as approval. The result must first reach the model in a new request. Every test and edit still requires terminal confirmation. A failure includes the current solution and test output as untrusted tool data. Stop if the model gives up or the output cannot be verified independently.
+
+## Recover an interrupted staged edit
+
+For a new staged run interrupted after the approved edit, use the same trusted account and the original absolute paths. Keep the output directory private, outside the repository and on a local filesystem supporting file locks and directory sync. Never recover downloaded, restored or untrusted state.
+
+```sh
+cargo run --locked -p botd-loop --example code -- recover "$SOURCE" "$OUTPUT"
+```
+
+Inspect both paths, the original file, edited bytes, tests and recorded verdict. Type `recover` only to authorize exporting this exact changed snapshot if it passed or passes its test. A test without a recorded start requires a separate fresh `test` confirmation. Recovery runs offline. It sends no model request and leaves conversation.jsonl untouched. It never executes tool calls from a conversation. An interrupted test with no durable verdict, a failed test without a later edit, a declined action, malformed records, changed inputs, a busy output or a prior publication blocks automatic continuation. Reconcile uncertain work manually. Do not delete a publication claim to retry.
+
+Version 1 of the staged review log adds the source path, source contents, immutable tests and output directory identity to the start record. An edit carries the exact replacement arguments. The owner-only log records test approval before launch and a separate outcome after completion. A recovery decision is recorded in the same log. The publication claim is persisted before export. A crash between claim and export can leave the output unavailable. No records are signed. A trusted owner, private local storage and intact history are required. Older runs and the default mode are ineligible. Recovery does not resume the model or apply a change to the source.

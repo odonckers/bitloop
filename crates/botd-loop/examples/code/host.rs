@@ -1,4 +1,5 @@
 //! A closed tool set, reviewed against an in-memory snapshot.
+pub(super) mod recovery;
 use super::workspace::Workspace;
 use botd_loop::{Event, Host, Stop, ToolCall, ToolDef};
 use rustix::termios::{QueueSelector, tcflush};
@@ -6,7 +7,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::fs::File;
 use std::io::{self, IsTerminal as _, Write as _};
-use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Mutex,
@@ -114,7 +115,7 @@ pub(super) fn tools() -> Vec<ToolDef> {
 struct Read {
     path: String,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Edit {
     old_text: String,
@@ -138,17 +139,25 @@ struct State {
 
 impl State {
     fn record(&mut self, event: &str, details: &str) -> Result<(), Stop> {
-        let row = json!({"event":event,"details":details});
+        self.persist(&json!({"event":event,"details":details}))
+    }
+
+    fn persist(&mut self, row: &serde_json::Value) -> Result<(), Stop> {
         writeln!(self.audit, "{row}")
             .and_then(|()| self.audit.sync_all())
             .map_err(|_| Stop::Failed("Cannot save review.".into()))
     }
 
-    fn approve(&mut self, verb: &str, details: &str) -> Result<(), Stop> {
+    fn approve(&mut self, verb: &str, details: &str, edit: Option<Edit>) -> Result<(), Stop> {
         println!("\nReview {verb}\n{}", display(details));
         if confirm(verb).is_err() {
             self.record("cancelled", verb)?;
             return Err(Stop::Interrupted);
+        }
+        if let Some(edit) = edit
+            && self.inspection.is_some()
+        {
+            return self.persist(&json!({"event":verb,"details":details,"edit":edit}));
         }
         self.record(verb, details)
     }
@@ -212,7 +221,7 @@ impl State {
                     "solution.py before\n{}\nsolution.py after\n{updated}",
                     self.workspace.solution()
                 );
-                self.approve("edit", &details)?;
+                self.approve("edit", &details, Some(Edit { old_text, new_text }))?;
                 self.workspace.apply(updated);
                 Ok(("Updated solution.py. Run test now.".into(), false))
             }
@@ -220,42 +229,50 @@ impl State {
                 if serde_json::from_str::<Test>(&call.arguments).is_err() {
                     return denied();
                 }
-                if let Some(passed) = self.workspace.previous_test() {
-                    let status = if passed { "PASS" } else { "FAIL" };
-                    return Ok((
-                        format!("Unchanged. Previous result: {status}. No new run."),
-                        !passed,
-                    ));
-                }
-                let details = format!(
-                    "solution.py\n{}\ntest_solution.py\n{}",
-                    self.workspace.solution(),
-                    self.workspace.tests()
-                );
-                self.approve("test", &details)?;
-                self.workspace.tested(false);
-                let (passed, text) = botd_loop_tools::sandbox::test_python(
-                    self.workspace.solution(),
-                    self.workspace.tests(),
-                )
-                .map_err(|_| Stop::Failed("Isolated test unavailable.".into()))?;
-                let status = if passed { "PASS" } else { "FAIL" };
-                self.record(status, &text)?;
-                println!("{status}  {}", display(&text));
-                self.workspace.tested(passed);
-                if self.inspection.is_some() && !passed {
-                    return Ok((
-                        format!(
-                            "FAIL\n{text}\nCurrent solution.py\n{}",
-                            self.workspace.solution()
-                        ),
-                        true,
-                    ));
-                }
-                Ok((format!("{status}\n{text}"), !passed))
+                self.run_test(|| Ok(()))
             }
             _ => denied(),
         }
+    }
+
+    fn run_test(
+        &mut self,
+        verify: impl FnOnce() -> Result<(), Stop>,
+    ) -> Result<(String, bool), Stop> {
+        if let Some(passed) = self.workspace.previous_test() {
+            let status = if passed { "PASS" } else { "FAIL" };
+            return Ok((
+                format!("Unchanged. Previous result: {status}. No new run."),
+                !passed,
+            ));
+        }
+        let details = format!(
+            "solution.py\n{}\ntest_solution.py\n{}",
+            self.workspace.solution(),
+            self.workspace.tests()
+        );
+        self.approve("test", &details, None)?;
+        verify()?;
+        self.workspace.tested(false);
+        let (passed, text) = botd_loop_tools::sandbox::test_python(
+            self.workspace.solution(),
+            self.workspace.tests(),
+        )
+        .map_err(|_| Stop::Failed("Isolated test unavailable.".into()))?;
+        let status = if passed { "PASS" } else { "FAIL" };
+        self.record(status, &text)?;
+        println!("{status}  {}", display(&text));
+        self.workspace.tested(passed);
+        if self.inspection.is_some() && !passed {
+            return Ok((
+                format!(
+                    "FAIL\n{text}\nCurrent solution.py\n{}",
+                    self.workspace.solution()
+                ),
+                true,
+            ));
+        }
+        Ok((format!("{status}\n{text}"), !passed))
     }
 }
 
@@ -271,17 +288,27 @@ impl Coding {
         workspace: Workspace,
         dir: &Path,
         staged: bool,
+        source: &Path,
     ) -> Result<Self, String> {
-        let audit =
-            File::create_new(dir.join("reviews.jsonl")).map_err(|_| "Cannot create review log.")?;
+        let audit = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join("reviews.jsonl"))
+            .map_err(|_| "Cannot create review log.")?;
         let mut state = State {
             workspace,
             audit,
             inspection: staged.then(Inspection::default),
         };
-        state
-            .record("start", &endpoint.model)
-            .map_err(|_| "Cannot write review log.")?;
+        if staged {
+            let binding = recovery::Binding::new(source, dir, &state.workspace)?;
+            state.persist(&json!({"event":"start","details":endpoint.model,"binding":binding}))
+        } else {
+            state.record("start", &endpoint.model)
+        }
+        .map_err(|_| "Cannot write review log.")?;
+        recovery::sync(dir)?;
         Ok(Self {
             endpoint,
             state: Mutex::new(state),
@@ -291,7 +318,13 @@ impl Coding {
     }
     pub(super) fn export(&self, dir: &Path) -> Result<(), String> {
         let state = self.state.lock().map_err(|_| "Workspace unavailable.")?;
-        let solution = state
+        state.export(dir)
+    }
+}
+
+impl State {
+    fn export(&self, dir: &Path) -> Result<(), String> {
+        let solution = self
             .workspace
             .candidate()
             .ok_or("No changed solution passed its latest tests.")?;
@@ -300,8 +333,14 @@ impl Coding {
         file.write_all(solution.as_bytes())
             .and_then(|()| file.as_file().sync_all())
             .map_err(|_| "Cannot write candidate.")?;
+        if self.inspection.is_some() {
+            recovery::claim(dir)?;
+        }
         file.persist_noclobber(dir.join("solution.py"))
             .map_err(|_| "Cannot publish candidate in output folder.")?;
+        recovery::sync(dir).map_err(
+            |_| "Candidate visible but durability uncertain. Inspect the output before continuing.",
+        )?;
         println!("\nCandidate saved for review. Original files unchanged.");
         Ok(())
     }
