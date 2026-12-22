@@ -182,6 +182,13 @@ impl State {
                 if serde_json::from_str::<Test>(&call.arguments).is_err() {
                     return denied();
                 }
+                if let Some(passed) = self.workspace.previous_test() {
+                    let status = if passed { "PASS" } else { "FAIL" };
+                    return Ok((
+                        format!("Unchanged. Previous result: {status}. No new run."),
+                        !passed,
+                    ));
+                }
                 let details = format!(
                     "solution.py\n{}\ntest_solution.py\n{}",
                     self.workspace.solution(),
@@ -286,5 +293,29 @@ impl Coding {
             .lock()
             .map_err(|_| Stop::Interrupted)?
             .invoke(call)
+    }
+}
+
+#[test]
+fn repeating_a_test_reports_the_prior_verdict_without_running_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["solution.py", "test_solution.py"] {
+        std::fs::write(dir.path().join(name), "pass").unwrap();
+    }
+    let mut state = State {
+        workspace: Workspace::load(dir.path()).unwrap(),
+        audit: tempfile::tempfile().unwrap(),
+    };
+    let call = ToolCall {
+        id: "test-2".into(),
+        name: "test".into(),
+        arguments: "{}".into(),
+    };
+    for passed in [false, true] {
+        state.workspace.tested(passed);
+        let (message, failed) = state.invoke(&call).unwrap();
+        assert_eq!(failed, !passed);
+        assert!(message.contains(if passed { "PASS" } else { "FAIL" }));
+        assert_eq!(state.audit.metadata().unwrap().len(), 0);
     }
 }

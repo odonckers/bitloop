@@ -54,7 +54,7 @@ pub(super) struct Workspace {
     original: String,
     solution: String,
     tests: String,
-    passed: bool,
+    verdict: Option<bool>,
 }
 
 impl Workspace {
@@ -73,7 +73,7 @@ impl Workspace {
             original: solution.clone(),
             solution,
             tests: read("test_solution.py")?,
-            passed: false,
+            verdict: None,
         })
     }
 
@@ -105,15 +105,19 @@ impl Workspace {
 
     pub(super) fn apply(&mut self, updated: String) {
         self.solution = updated;
-        self.passed = false;
+        self.verdict = None;
+    }
+
+    pub(super) fn previous_test(&self) -> Option<bool> {
+        self.verdict
     }
 
     pub(super) fn tested(&mut self, passed: bool) {
-        self.passed = passed;
+        self.verdict = Some(passed);
     }
 
     pub(super) fn candidate(&self) -> Option<&str> {
-        (self.passed && self.solution != self.original).then_some(self.solution())
+        (self.verdict == Some(true) && self.solution != self.original).then_some(self.solution())
     }
 }
 
@@ -140,10 +144,12 @@ mod tests {
         let update = work.preview("é", "z").unwrap();
         assert_eq!(work.solution(), "aaaé");
         work.apply(update);
+        assert_eq!(work.previous_test(), None);
         assert_eq!(work.candidate(), None);
         work.tested(true);
         assert_eq!(work.candidate(), Some("aaaz"));
         work.tested(false);
+        assert_eq!(work.previous_test(), Some(false));
         assert_eq!(work.candidate(), None);
         work.tested(true);
         work.apply(work.preview("z", "").unwrap());

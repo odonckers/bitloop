@@ -42,3 +42,5 @@ Run the opt-in isolation and timeout tests on a compatible Linux host.
 cargo test --locked -p botd-loop --example code
 cargo test --locked -p botd-loop-tools --lib sandbox::tests::real_ -- --ignored
 ```
+
+A test approval covers one execution. Repeated test calls without an intervening edit report the previous verdict without prompting or starting another process. Each accepted edit invalidates the verdict.
