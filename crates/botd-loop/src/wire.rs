@@ -115,7 +115,7 @@ pub struct Reply {
     pub reasoning: String,
     pub tool_calls: Vec<ToolCall>,
     pub usage: Option<Usage>,
-    /// The server said the reply was an error, as a streamed event.
+    /// The server sent an error or an unsuccessful finish reason.
     pub error: Option<String>,
 }
 
@@ -136,7 +136,7 @@ pub struct Accumulator {
     reply: Reply,
     calls: Vec<PartialCall>,
     done: bool,
-    /// A choice carried a `finish_reason`: the model ended its reply.
+    /// A choice carried a successful finish reason.
     finished: bool,
 }
 
@@ -202,8 +202,17 @@ impl Accumulator {
         let Some(choice) = chunk.get("choices").and_then(|c| c.get(0)) else {
             return;
         };
-        if choice.get("finish_reason").is_some_and(|r| !r.is_null()) {
-            self.finished = true;
+        if let Some(reason) = choice.get("finish_reason").filter(|r| !r.is_null()) {
+            match reason.as_str() {
+                Some("stop" | "tool_calls") => self.finished = true,
+                Some("length" | "model_length") => {
+                    self.reply.error = Some("the model reached its length limit".into());
+                }
+                _ => {
+                    self.reply.error =
+                        Some("the model reported an unexpected finish reason".into());
+                }
+            }
         }
         let delta = choice.get("delta").unwrap_or(&Value::Null);
         let text = text_of(delta.get("content"));
@@ -274,6 +283,9 @@ impl Accumulator {
     /// The reply, once the stream has ended. A call the server left no id
     /// on gets one, nine letters and digits, which Mistral's API also takes.
     pub fn finish(mut self) -> Reply {
+        if self.reply.error.is_some() {
+            return self.reply;
+        }
         self.reply.tool_calls = std::mem::take(&mut self.calls)
             .into_iter()
             .filter(|c| !c.name.is_empty())
@@ -294,11 +306,10 @@ impl Accumulator {
         self.reply
     }
 
-    /// Whether the reply ended as the server meant it to: it sent its end
-    /// marker, or a choice said why it finished. A stream cut off before
-    /// either is not a complete reply.
+    /// A successful finish reason or end marker completes the reply only
+    /// if the stream contained no errors or unsuccessful finish reasons.
     pub fn is_complete(&self) -> bool {
-        self.done || self.finished
+        self.reply.error.is_none() && (self.done || self.finished)
     }
 }
 
@@ -443,7 +454,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_is_complete_only_with_its_end_marker_or_a_finish_reason() {
+    fn a_stream_is_complete_only_with_its_end_marker_or_a_successful_finish_reason() {
         let text = "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n";
         assert!(!complete(&[text]));
         assert!(complete(&[text, "data: [DONE]\n\n"]));
@@ -453,6 +464,62 @@ mod tests {
         ]));
         // A final marker with no blank line is still the marker.
         assert!(complete(&[text, "data: [DONE]"]));
+    }
+
+    const TOOL: &str = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"test\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n";
+
+    #[test]
+    fn truncated_or_unexpected_finishes_discard_even_a_complete_tool_call() {
+        for reason in [
+            json!("length"),
+            json!("model_length"),
+            json!("content_filter"),
+            json!("error"),
+            json!("unknown"),
+            json!(false),
+        ] {
+            let chunk = json!({"choices": [{"delta": {}, "finish_reason": reason}]});
+            let failed = format!("data: {chunk}\n\n");
+            for tail in [
+                "",
+                "data: [DONE]\n\n",
+                "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+            ] {
+                let stream = [TOOL, &failed, tail];
+                assert!(!complete(&stream));
+                let (_, reply) = run(&stream);
+                assert!(reply.error.is_some());
+                assert_eq!(reply.tool_calls, Vec::<ToolCall>::new());
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_failure_overrides_an_earlier_success_and_unterminated_last_events_count() {
+        let stream = [
+            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[{\"finish_reason\":\"length\"}]}",
+        ];
+        assert!(!complete(&stream));
+        let (pieces, reply) = run(&stream);
+        assert_eq!(pieces, [Piece::Text("partial".into())]);
+        assert!(reply.error.is_some());
+    }
+
+    #[test]
+    fn compatible_tool_finishes_preserve_calls() {
+        for tail in [
+            "data: [DONE]\n\n",
+            "data: {\"choices\":[{\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        ] {
+            let stream = [TOOL, tail];
+            assert!(complete(&stream));
+            let (_, reply) = run(&stream);
+            assert!(reply.error.is_none());
+            assert_eq!(reply.tool_calls.len(), 1);
+            assert_eq!(reply.tool_calls[0].name, "test");
+        }
     }
 
     #[test]

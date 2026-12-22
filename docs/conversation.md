@@ -96,6 +96,8 @@ A writer that carries the file on first cuts the torn line off the file. If the 
 - **One line, then act.** A writer has each line on disk, flushed, before it acts on it: before it sends the context to the model, and before it runs a tool call it read from the model's answer.
 - **New entries continue the leaf.** A new entry's `parent` is the leaf, and its `id` is one more than the last line's.
 
+For streamed chat completions, the loop waits for the model to finish before writing the assistant message or running any of its tools. It accepts `stop` and `tool_calls` as finish reasons. Providers that omit the reason or send only `null` must end the stream with `[DONE]`. Any other explicit reason, including `length` and `content_filter`, fails the turn even if the provider also sends `[DONE]` or a later success reason. A complete-looking tool call in that reply is discarded. Text already displayed during streaming may be incomplete.
+
 The operations a program offers come down to these lines:
 
 | Operation | Lines |
