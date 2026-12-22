@@ -98,6 +98,10 @@ A writer that carries the file on first cuts the torn line off the file. If the 
 
 For streamed chat completions, the loop waits for the model to finish before writing the assistant message or running any of its tools. It accepts `stop` and `tool_calls` as finish reasons. Providers that omit the reason or send only `null` must end the stream with `[DONE]`. Any other explicit reason, including `length` and `content_filter`, fails the turn even if the provider also sends `[DONE]` or a later success reason. A complete-looking tool call in that reply is discarded. Text already displayed during streaming may be incomplete.
 
+In version 1, a host may restrict each model call with `Host::step_tool_names`. The loop asks once per step, starting at 1, after selecting the model. The default `Ok(None)` offers all definitions passed to `run_turn` and leaves unknown calls to the host. With `Ok(Some(names))`, the loop offers only those original definitions whose names match exactly, in their original order. An empty list offers no tools. An error stops the turn before sending that request.
+
+The same selection applies to all calls in the reply. For each excluded or unknown call on a restricted step, the loop writes a `tool` message with the original call ID and name, `is_error` set to true and a generic refusal. It skips the host callback for that call. The next model request includes these results in call order. Existing history and the system prompt remain visible. The host must still validate arguments, check current permissions and obtain any required approvals when executing a call.
+
 The operations a program offers come down to these lines:
 
 | Operation | Lines |

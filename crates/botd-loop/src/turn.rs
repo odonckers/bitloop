@@ -33,7 +33,7 @@ pub enum Event {
     /// The turn's token counts so far, after each model call that gave them.
     Usage(Usage),
     /// A model call's whole reply, once it is in the conversation. Its
-    /// tool calls follow, each through [`Host::call_tool`].
+    /// permitted tool calls follow through [`Host::call_tool`].
     Reply {
         step: usize,
         text: String,
@@ -47,6 +47,15 @@ pub trait Host: Sync {
     /// `Err` ends the turn before the call is made.
     fn model(&self) -> Result<String, Stop>;
 
+    /// Selects tools once per step, starting at 1, after [`Self::model`].
+    /// `None` keeps the full catalog and lets the host answer unknown calls.
+    /// `Some` restricts both the request and dispatch to original definitions
+    /// with matching names. An empty list permits no calls. The loop answers
+    /// excluded calls with a tool error. `Err` stops before the model request.
+    fn step_tool_names(&self, _step: usize) -> Result<Option<Vec<String>>, Stop> {
+        Ok(None)
+    }
+
     /// Messages the user sent while the turn ran, which join the
     /// conversation before the next model call. `close` is set when the
     /// loop is about to stop: with none waiting, the host should take no
@@ -57,9 +66,8 @@ pub trait Host: Sync {
     fn event(&self, event: Event) -> impl Future<Output = ()> + Send;
 
     /// Runs the `n`th tool call of model call `step` and gives its text and
-    /// whether that is an error. A tool name the host does not offer is the
-    /// host's to answer. `Err` ends the turn; the calls not yet answered get
-    /// an answer that says so.
+    /// whether that is an error. The host must still check current permissions
+    /// and arguments. `Err` ends the turn and answers the remaining calls.
     fn call_tool(
         &self,
         step: usize,
@@ -92,8 +100,16 @@ pub async fn run_turn<H: Host>(
         }
         let history = conversation.context();
         let model = host.model()?;
+        let selected = host.step_tool_names(step)?.map(|names| {
+            tools
+                .iter()
+                .filter(|tool| names.contains(&tool.name))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        let offered = selected.as_deref().unwrap_or(tools);
         let reply = ask(
-            provider, host, cancel, step, &model, system, &history, tools,
+            provider, host, cancel, step, &model, system, &history, offered,
         )
         .await?;
         if let Some(used) = reply.usage {
@@ -124,6 +140,8 @@ pub async fn run_turn<H: Host>(
         while let Some((n, call)) = calls.next() {
             let outcome = if cancel.is_cancelled() {
                 Err(Stop::Interrupted)
+            } else if selected.is_some() && !offered.iter().any(|tool| tool.name == call.name) {
+                Ok(("Tool unavailable for this step.".to_owned(), true))
             } else {
                 host.call_tool(step, n, call).await
             };
