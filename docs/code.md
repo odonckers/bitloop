@@ -53,6 +53,10 @@ A test approval covers one execution. Repeated test calls without an intervening
 
 Append `--staged` after the output directory to require a failing baseline test before editing. The model first receives only the read tool. Once it reads both selected files, the next request offers only test. A failing result unlocks edit on the next request. One accepted edit requires a new test before another edit. A pass leaves no tools available for the final reply. Passing the baseline without a change produces no candidate.
 
+For a first task try “Use the read tool on solution.py and test_solution.py. Run the tests, fix the implementation to satisfy them, then retest. Do not change the tests.” The example sends the task you review, without adding instructions to it.
+
+In staged mode, the terminal shows the review prompts and test results while the model works. It shows model text only once a changed solution passes the latest tests. If the model finishes early, check the reported stage and the private review log. The conversation may contain unverified claims even when no candidate was exported. A passing result still requires independent verification.
+
 The host checks the current stage on every call. An edit bundled with an earlier test cannot use that test as approval. The result must first reach the model in a new request. Every test and edit still requires terminal confirmation. A failure includes the current solution and test output as untrusted tool data. Stop if the model gives up or the output cannot be verified independently.
 
 ## Recover an interrupted staged edit

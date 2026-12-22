@@ -162,6 +162,12 @@ impl State {
         self.record(verb, details)
     }
 
+    // A model can claim a repair before even reading the files. In staged
+    // mode the terminal reports the host's reviews until a candidate passes.
+    fn show_model_text(&self) -> bool {
+        self.inspection.is_none() || self.workspace.candidate().is_some()
+    }
+
     fn next_tool(&self) -> Option<&'static str> {
         let read = self.inspection.as_ref()?;
         if !read.solution || !read.tests {
@@ -324,10 +330,21 @@ impl Coding {
 
 impl State {
     fn export(&self, dir: &Path) -> Result<(), String> {
-        let solution = self
-            .workspace
-            .candidate()
-            .ok_or("No changed solution passed its latest tests.")?;
+        let Some(solution) = self.workspace.candidate() else {
+            let reason = match self.next_tool() {
+                Some("read") => concat!(
+                    "The model did not read both files. Ask it to use the read tool ",
+                    "on solution.py and test_solution.py."
+                ),
+                Some("test") => "The current solution has no test result.",
+                Some("edit") => "The latest tests failed.",
+                None if self.inspection.is_some() => {
+                    "The tests passed without a change to the solution."
+                }
+                _ => return Err("No changed solution passed its latest tests.".into()),
+            };
+            return Err(format!("No candidate exported. {reason}"));
+        };
         let mut file =
             tempfile::NamedTempFile::new_in(dir).map_err(|_| "Cannot create candidate.")?;
         file.write_all(solution.as_bytes())
@@ -365,7 +382,9 @@ impl Host for Coding {
         Vec::new()
     }
     fn event(&self, event: Event) -> impl Future<Output = ()> + Send {
-        if let Event::Text { text, .. } = event {
+        if let Event::Text { text, .. } = event
+            && self.state.lock().is_ok_and(|state| state.show_model_text())
+        {
             let mut out = io::stdout().lock();
             let _ = write!(out, "{}", display(&text)).and_then(|()| out.flush());
         }
@@ -410,6 +429,7 @@ fn repeating_a_test_reports_the_prior_verdict_without_running_anything() {
         name: "test".into(),
         arguments: "{}".into(),
     };
+    assert!(state.show_model_text());
     for passed in [false, true] {
         state.workspace.tested(passed);
         let (message, failed) = state.invoke(&call).unwrap();
@@ -435,6 +455,12 @@ fn staged_repair_requires_both_reads_and_a_failure_before_editing() {
         name: name.into(),
         arguments: args.to_string(),
     };
+    let withheld = |state: &State, reason: &str| {
+        assert!(!state.show_model_text());
+        let error = state.export(dir.path()).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    };
+    withheld(&state, "did not read both files");
     let edit = call("edit", json!({"old_text":"pass","new_text":"return"}));
     let read = |path: &str| call("read", json!({"path":path}));
     assert!(state.invoke(&edit).unwrap().1);
@@ -446,13 +472,19 @@ fn staged_repair_requires_both_reads_and_a_failure_before_editing() {
     assert!(!state.invoke(&read("test_solution.py")).unwrap().1);
     assert_eq!(state.next_tool(), Some("test"));
     assert!(state.invoke(&edit).unwrap().1);
+    withheld(&state, "no test result");
+    state.workspace.tested(true);
+    withheld(&state, "passed without a change");
     state.workspace.tested(false);
     assert_eq!(state.next_tool(), Some("edit"));
+    withheld(&state, "latest tests failed");
     state.workspace.apply("return".into());
+    withheld(&state, "no test result");
     assert_eq!(state.next_tool(), Some("test"));
     assert!(state.invoke(&edit).unwrap().1);
     state.workspace.tested(true);
     assert_eq!(state.next_tool(), None);
+    assert!(state.show_model_text());
     assert!(state.invoke(&edit).unwrap().1);
     assert_eq!(state.audit.metadata().unwrap().len(), 0);
 }
