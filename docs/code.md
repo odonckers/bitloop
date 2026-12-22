@@ -10,6 +10,10 @@ Use an unprivileged Debian 13 account with working user namespaces, Bubblewrap 0
 
 Choose a trusted, already-running local inference service with streaming tool calls at `/v1/chat/completions`. Use a canonical absolute Unix socket path owned by your account, mode 0600 or 0700, directly under a user-owned 0700 directory. Verify independently that the endpoint is local, has no forwarding, additional tools or private context, and handles the selected data appropriately. The client sends no API key. Selecting `mistral` or `openai` chooses request formatting. Neither choice configures a public provider.
 
+## Check the packaged example
+
+Run `python3 .github/scripts/check-packages.py` from a clean checkout on Linux. This packages both crates locally and checks the extracted examples against the matching tools archive. The tools dependency is needed for development and examples only. The release version script updates it with the workspace version. Always test the intended pair before releasing.
+
 ## Run one evaluation
 
 Use a trusted terminal for both input and output. Set `MODEL` to the local model identifier, `SOCKET` to its socket, `SOURCE` to the canonical project path and `OUTPUT` to a new directory outside the project under a private, trusted parent. Use absolute paths. The input folder must contain two UTF-8 regular files with no additional hard links. Each is limited to 16 KiB. Keep the model and input under your control.

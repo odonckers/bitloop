@@ -26,6 +26,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --features botd-loop-ffi/bindgen --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - run: python3 .github/scripts/check-packages.py
       # The Swift bindings generate from the built library.
       - run: crates/botd-loop-ffi/scripts/swift-bindings.sh
 
