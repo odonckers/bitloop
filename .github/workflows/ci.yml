@@ -32,7 +32,7 @@ jobs:
 
   # The Swift package: the XCFramework, then a chat against a local server.
   swift:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
