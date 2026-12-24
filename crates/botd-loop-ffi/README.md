@@ -69,12 +69,12 @@ The script builds the library for iPhone, the iOS simulator and macOS, all on Ap
 
 ## Releases
 
-Nothing is released yet. A release will build the XCFramework on macOS, zip it, and attach it to the GitHub release. At the release's tag, `Package.swift` will name it by url and checksum in place of the local path:
+The [v0.3.0 release](https://github.com/odonckers/heme/releases/tag/v0.3.0) has no XCFramework attached. Build it locally as described above. A future Swift release will build the XCFramework on macOS, zip it, and attach it to the GitHub release. At the release's tag, `Package.swift` will name it by url and checksum in place of the local path:
 
 ```swift
 .binaryTarget(
     name: "BotdLoopFFI",
-    url: "https://github.com/odonckers/bitloop/releases/download/vX.Y.Z/BotdLoopFFI.xcframework.zip",
+    url: "https://github.com/odonckers/heme/releases/download/vX.Y.Z/BotdLoopFFI.xcframework.zip",
     checksum: "<swift package compute-checksum BotdLoopFFI.xcframework.zip>"
 ),
 ```
