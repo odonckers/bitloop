@@ -125,3 +125,36 @@ checked byte for byte. No full-session exit equivalence is claimed.
   botd retains scheduling, grants, decisions and durable history. The Rust
   and Swift fallbacks are untouched. Revert this slice before connecting a
   caller, or detach that caller first after integration.
+
+## Single-prompt session boundary
+
+Use this interface with the same parent pin as drain. Call
+`admit(sessionID, inboxID, text, created, delta)?` once with the trusted
+initial instruction delta as compact JSON and the admission time in ISO
+format. Read new `session.replay.events` in order. While `session.exit`
+is empty, call `nextRequest(mut session, context)?` and pass the returned
+LLMRequest to the provider boundary. The prepared context contains model,
+system, tools, maxTokens, http and affinity. It must omit messages. This
+module projects user text, settled local calls and single text results.
+
+After provider and authorized tool settlement, call
+`acceptAttempt(mut session, tape, interruptor)?` with that request's tape.
+On denial the tape's fiberId is the session owner. Supply the coordinator
+interruptor separately as Some(id) when observed, otherwise None. Use None
+on success. The call preserves the policy across retries and creates a new
+policy at the next logical step. Observe scheduled waits before retrying.
+Stop on a nonempty exit or adapter failure. Discard state after an adapter
+error. A rejected attempt cannot request another completion.
+
+This implements the one-steer, empty-following-inbox path in
+`session/inbox.ts` admit, plan and promoteUnlocked, `instruction-state.ts`
+prepare, `runner/to-llm-message.ts` toolCall and completedResult,
+`session/execution.ts` drain, `run-coordinator.ts` interrupt and
+`packages/core/test/session-runner.test.ts:665–669` runPrompt. A successful
+exit returns the admitted item. The two interrupt IDs are runtime inputs.
+This slice does not allocate Effect fibers, perform I/O, authorize calls,
+or support arbitrary concurrent inbox arrivals, hosted tools, attachments
+or recovery during this session path. The general recorded drain remains
+available separately. Roll back the session commit before the original slice.
+Run the reproduction above with the current outer directory. The parent
+package and outer tests together have 40 tests before generated comparisons.

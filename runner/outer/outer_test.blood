@@ -213,6 +213,17 @@ test "retry policy lasts for one logical step and publishes before the next atte
   let second = Tape { input: failure.clone(), clock: .Some(WaitClock { scheduled: 2000, afterPublish: 2000 }) }
   let third = Tape { input: failure.replace("\"m\"", "\"n\""), clock: .Some(WaitClock { scheduled: 6000, afterPublish: 6000 }) }
   let attempts = [first, second, Tape { input: tool }, third, Tape { input: stop }]
+  let session = admit("s", "u", "ping", "1970-01-01T00:00:00.000Z", "{}")?
+  let context = r#"{"model":{},"system":[],"tools":[],"maxTokens":32000,"http":{},"affinity":"s"}"#
+  for tape in attempts {
+    nextRequest(mut session, context)?
+    acceptAttempt(mut session, tape, Option.None)?
+  }
+  assert session.replay.sleeps.len() == 3
+  assert session.replay.sleeps[0].milliseconds == 1900
+  assert session.replay.sleeps[1].milliseconds == 4000
+  assert session.replay.sleeps[2].milliseconds == 2000
+  assert !session.exit.is_empty()
   let result = drain(Position.Fresh { forced: true }, Promotable.Input, Pending.Empty, [boundary, boundary, boundary], attempts)?
   assert result.exit is .Done
   assert result.sleeps.len() == 3

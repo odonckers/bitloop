@@ -1,0 +1,43 @@
+namespace runner.outer
+
+// to-llm-message.ts toolCall and completedResult for a single local text tool.
+priv fn projectContinuation(mut s: Session, assistant: str, first: u64, end: u64)
+    fails { std.json.Bad, std.Malformed, InvalidRecording } {
+  let parts = Vec.new<str>()
+  let name = ""
+  let call = ""
+  let result = ""
+  for i in first..end {
+    let event = s.replay.events[i]
+    let data = std.json.Cursor.new(event.data)
+    if event.kind == "session.text.ended" {
+      parts.push("{\"type\":\"text\",\"text\":${jsonField(data, "text")?}}")
+    } else if event.kind == "session.tool.input.started" {
+      if !call.is_empty() { fail InvalidRecording { reason: "multiple history tools" } }
+      call = jsonField(data, "id")?
+      name = jsonField(data, "name")?
+    } else if event.kind == "session.tool.called" {
+      if data.field("executed")?.as_bool()? || call != jsonField(data, "id")? {
+        fail InvalidRecording { reason: "unsupported tool call" }
+      }
+      let args = jsonField(data, "input")?
+      parts.push("{\"type\":\"tool-call\",\"id\":$call,\"name\":$name,\"input\":$args,\"providerExecuted\":false}")
+    } else if event.kind == "session.tool.success" {
+      if call != jsonField(data, "id")? { fail InvalidRecording { reason: "tool result mismatch" } }
+      let content = data.field("content")?
+      let .Some(part) = content.next_elem()? else { fail InvalidRecording { reason: "empty tool content" } }
+      let value = jsonField(part, "text")?
+      if part.field("type")?.as_str()? != "text" || content.next_elem()?.is_some() {
+        fail InvalidRecording { reason: "unsupported tool content" }
+      }
+      let text = "{\"type\":\"text\",\"value\":$value}"
+      result = "{\"type\":\"tool-result\",\"id\":$call,\"name\":$name,\"result\":$text,\"providerExecuted\":false}"
+    } else if event.kind.starts_with("session.reasoning.") || event.kind == "session.tool.failed" {
+      fail InvalidRecording { reason: "unsupported continuation content" }
+    }
+  }
+  if result.is_empty() { fail InvalidRecording { reason: "missing local result" } }
+  let id = std.json.encode(assistant)
+  s.messages.push("{\"id\":$id,\"role\":\"assistant\",\"content\":[${std.text.join(parts, ",")}]}")
+  s.messages.push("{\"role\":\"tool\",\"content\":[$result]}")
+}
