@@ -1,0 +1,26 @@
+namespace runner.tools.native
+
+layer Reject: Host {
+  fn request_id() -> str { "per_edit" }
+  fn publish(event: str) {
+    assert event.contains("per_edit")
+    if event.contains("permission.asked") { assert event.contains("patch") }
+  }
+  fn wait(id: str) -> Option<str> {
+    assert id == "per_edit"
+    .Some(r#"{"requestID":"per_edit","reply":"reject"}"#)
+  }
+}
+
+layer Original: runner.tools.Files {
+  fn load(file: str) -> Option<str> { .Some("one\n") }
+  fn commit(file: str, text: str) { assert false }
+}
+
+test "a declined preview cannot commit" {
+  provide { Reject, Original } {
+    let policy = runner.permission.ToolPolicy { root: "/project", rules: "[]" }
+    let snapshot = r#"{"sessionID":"ses_reference","agent":"build","messageID":"msg_1","call":{"type":"tool-call","id":"call_1","name":"edit","input":{"path":"value.js","oldString":"one","newString":"two"}},"definitions":[["edit",{"type":"tool","name":"edit"}]]}"#
+    assert execute(policy, snapshot)?.contains("Permission.DeclinedError")
+  }
+}

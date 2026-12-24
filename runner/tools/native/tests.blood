@@ -1,0 +1,54 @@
+namespace runner.tools.native
+
+layer WrongID: Host {
+  fn request_id() -> str { "per_read" }
+  fn publish(event: str) { assert event.contains("permission.asked") }
+  fn wait(id: str) -> Option<str> {
+    .Some(r#"{"requestID":"per_other","reply":"once"}"#)
+  }
+}
+
+test "an unrelated reply cannot grant access" {
+  provide { WrongID } {
+    let policy = runner.permission.ToolPolicy { root: "/project", rules: "[]" }
+    let input = r#"{"action":"read","resources":["value.js"],"save":["*"],"sessionID":"ses_reference","agent":"build","source":{"type":"tool","messageID":"msg_1","id":"call_1"}}"#
+    let result = try { settle("per_read", input, r#"{"aliases":{"value.js":["/project/value.js"]}}"#, policy)? } catch {
+      runner.tools.Unsupported { reason } => reason
+      _ => ?
+    }
+    assert result == "unmatched permission settlement"
+  }
+}
+
+layer NeverRun: Command {
+  fn run(root: str, command: str) -> std.sys.Output fails { runner.tools.Unsupported } { fail runner.tools.Unsupported { reason: "unexpected launch" } }
+}
+
+test "shell rejects cwd overrides and compound commands before launch" {
+  provide { NeverRun, NoPrompt } {
+    let policy = runner.permission.ToolPolicy { root: "/project", rules: "[]" }
+    for input in [r#"{"command":"pwd","workdir":".."}"#, r#"{"command":"pwd; true"}"#, r#"{"command":"echo $(pwd)"}"#] {
+      let snapshot = r#"{"sessionID":"ses_reference","agent":"build","messageID":"msg_1","call":{"type":"tool-call","id":"call_1","name":"shell","input":INPUT},"definitions":[["shell",{"type":"tool","name":"shell"}]]}"#
+      let result = try { runner.tools.shell(policy, snapshot.replace("INPUT", input))? } catch {
+        runner.tools.Unsupported { reason } => { assert reason.starts_with("unsupported "); "rejected" }
+        _ => ?
+      }
+      assert result == "rejected"
+    }
+  }
+}
+
+layer NoPrompt: Host {
+  fn request_id() -> str { "per_shell" }
+  fn publish(event: str) { assert false }
+  fn wait(id: str) -> Option<str> { assert false; .None }
+}
+
+test "shell deny wins over configured allow without a prompt or launch" {
+  provide { NeverRun, NoPrompt } {
+    let policy = runner.permission.ToolPolicy { root: "/project",
+      rules: r#"[{"action":"*","resource":"*","effect":"allow"},{"action":"shell","resource":"pwd","effect":"deny"}]"# }
+    let snapshot = r#"{"sessionID":"ses_reference","agent":"build","messageID":"msg_1","call":{"type":"tool-call","id":"call_1","name":"shell","input":{"command":"pwd"}},"definitions":[["shell",{"type":"tool","name":"shell"}]]}"#
+    assert runner.tools.shell(policy, snapshot)?.contains("Permission.BlockedError")
+  }
+}

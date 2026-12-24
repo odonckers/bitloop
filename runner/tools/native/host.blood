@@ -1,0 +1,51 @@
+namespace runner.tools.native
+
+/// Trusted host for one serial call. None from wait closes the location.
+pub service Host {
+  fn request_id() -> str fails { runner.tools.Unsupported }
+  fn publish(event: str) fails { runner.tools.Unsupported }
+  fn wait(id: str) -> Option<str> fails { runner.tools.Unsupported }
+}
+
+priv fn settle(id: str, input: str, options: str, policy: runner.permission.ToolPolicy) -> str
+    needs { Host } fails { runner.permission.Unsupported, runner.tools.Unsupported } {
+  let service = runner.permission.Service.new()
+  let outcome = service.assert_tool(id, input, options, policy)?
+  if outcome is .Some(exit) { return exit }
+  resume(mut service, id)?
+}
+
+fn resume(mut service: runner.permission.Service, id: str) -> str
+    needs { Host } fails { runner.permission.Unsupported, runner.tools.Unsupported } {
+  for event in service.events { Host.publish(event)? }
+  service.events.clear()
+  let reply = match Host.wait(id)? {
+    .Some(answer) => service.reply(answer)?
+    .None => service.close()
+  }
+  if reply != r#"{"_id":"Exit","_tag":"Success"}"# || service.settled.len() != 1 || service.settled[0].id != id {
+    fail runner.tools.Unsupported { reason: "unmatched permission settlement" }
+  }
+  for event in service.events { Host.publish(event)? }
+  service.settled[0].exit.clone()
+}
+
+layer Decisions(policy: runner.permission.ToolPolicy): runner.tools.Permission needs { Host } {
+  fn assert_permission(input: str, options: str) -> str fails { runner.tools.Unsupported } {
+    try { settle(Host.request_id()?, input, options, policy)? } catch {
+      runner.permission.Unsupported {} => fail runner.tools.Unsupported { reason: "unsupported permission" }
+      _ => ?
+    }
+  }
+  fn allows(input: str, options: str) -> bool fails { runner.tools.Unsupported } {
+    runner.permission.tool_allows(input, options, policy) ?? fail runner.tools.Unsupported { reason: "unsupported hint policy" }
+  }
+}
+
+/// Run a prepared direct tool snapshot with the host's current project policy.
+pub fn execute(policy: runner.permission.ToolPolicy, snapshot: str) -> str
+    needs { Host, runner.tools.Files } fails { runner.tools.Unsupported, std.json.Bad, std.sys.IoError } {
+  provide { Decisions(policy) } {
+    runner.tools.execute(policy.root, snapshot)?
+  }
+}

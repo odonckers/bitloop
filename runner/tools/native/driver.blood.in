@@ -1,0 +1,31 @@
+namespace runner.tools.native
+
+layer Fixture: Host needs { std.sys.Env, std.sys.Stdio } {
+  fn request_id() -> str { std.os.args()[2].clone() }
+  fn publish(event: str) fails { runner.tools.Unsupported } {
+    std.sys.Stdio.write_out("$event\n") ?? fail runner.tools.Unsupported { reason: "publication" }
+  }
+  fn wait(id: str) -> Option<str> {
+    let answer = std.os.args()[3]
+    if answer == "close" { return .None }
+    .Some(answer.clone())
+  }
+}
+
+layer Timed: Command needs { Command, std.sys.Stdio } {
+  fn run(root: str, command: str) -> std.sys.Output fails { runner.tools.Unsupported, std.sys.IoError } {
+    let result = Command.run(root, command)?
+    std.sys.Stdio.eprintln("ran")
+    result.elapsed_ms = 37
+    move result
+  }
+}
+
+pub fn main() fails { runner.tools.Unsupported, std.json.Bad, std.sys.IoError } {
+  provide { std.sys.Host, runner.tools.Local, Fixture, LocalCommand, Timed } {
+    let args = std.os.args()
+    let policy = runner.permission.ToolPolicy { root: args[0].clone(), rules: r#"[{"action":"*","resource":"*","effect":"ask"}]"#, unattended: args[3] == "unattended" }
+    let result = if args.len() == 5 { runner.tools.shell(policy, args[1])? } else { execute(policy, args[1])? }
+    std.sys.Stdio.write_out(result)?
+  }
+}

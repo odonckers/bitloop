@@ -1,0 +1,52 @@
+// packages/core/src/tool/plugin/shell.ts, shell/result.ts. MIT, see ../../LICENSE.opencode.
+namespace runner.tools.native
+
+/// Trusted foreground process boundary for the supported shell subset.
+pub service Command {
+  fn run(root: str, command: str) -> std.sys.Output fails { runner.tools.Unsupported, std.sys.IoError }
+}
+
+/// Run only bounded shell builtins in a private host-owned directory.
+pub layer LocalCommand: Command needs { std.sys.Process, std.sys.Fs } {
+  fn run(root: str, command: str) -> std.sys.Output fails { runner.tools.Unsupported, std.sys.IoError } {
+    confined(root, command)?
+    if std.sys.Fs.lstat(root)?.kind != std.sys.FileKind.Dir {
+      fail runner.tools.Unsupported { reason: "shell directory" }
+    }
+    std.sys.Process.run_status(std.sys.Command {
+      program: "/bin/sh", args: ["-c", command.clone()], cwd: root.clone(),
+      env: .Some([]), stdout: .Capture, stderr: .MergeStdout, timeout_ns: 120000000000
+    })?
+  }
+}
+
+fn confined(root: str, command: str) fails { runner.tools.Unsupported } {
+  if !root.starts_with("/") || root.ends_with("/") || root.starts_with("//") ||
+      root.contains("\x00") || std.path.normalize(root) != root {
+    fail runner.tools.Unsupported { reason: "shell root" }
+  }
+  if command == "pwd" || command == "true" || command == "false" { return }
+  if !command.starts_with("echo ") || command.len() <= 5 || command.len() > 512 || command.ends_with(" ") {
+    fail runner.tools.Unsupported { reason: "unsupported shell command" }
+  }
+  for i in 5..command.len() {
+    let c = command.byte(i)
+    if !(c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 32) {
+      fail runner.tools.Unsupported { reason: "unsupported shell word" }
+    }
+  }
+}
+
+fn completed(result: std.sys.Output) -> str fails { runner.tools.Unsupported } {
+  let .Code { code } = result.status else { fail runner.tools.Unsupported { reason: "signal" } }
+  if result.timed_out || !result.stderr.is_empty() { fail runner.tools.Unsupported { reason: "incomplete output" } }
+  let text = if !result.stdout.is_empty() { result.stdout.clone() }
+    else if code == 0 { "(no output, exit code 0)" } else { "(no output)" }
+  let notice = if code == 0 { "" } else { ",{\"type\":\"text\",\"text\":\"Exit code: $code\"}" }
+  let content = "[{\"type\":\"text\",\"text\":${std.json.encode(text)}}$notice]"
+  let seconds = if result.elapsed_ms % 1000 == 0 { std.json.encode(result.elapsed_ms / 1000) }
+    else { std.json.encode(result.elapsed_ms.to_f64() / 1000.0) }
+  let output = "{\"exitCode\":$code,\"truncated\":false,\"wallTimeSeconds\":$seconds,\"output\":${std.json.encode(result.stdout)}}"
+  let metadata = "{\"status\":\"completed\",\"truncated\":false,\"exit\":$code}"
+  "{\"_id\":\"Exit\",\"_tag\":\"Success\",\"value\":{\"output\":$output,\"content\":$content,\"metadata\":$metadata}}"
+}
