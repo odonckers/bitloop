@@ -1,0 +1,6 @@
+Package {
+  name: "heme_acp"
+  version: "0.1.0"
+  entry: "runner.acp.main"
+  deps: [Dep { name: "runner", source: .Path { path: "../runner" } }]
+}
