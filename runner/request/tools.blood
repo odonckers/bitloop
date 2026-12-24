@@ -13,9 +13,12 @@ fn definitions(input: std.json.Cursor) -> Definitions fails { std.json.Bad, Unsu
   let entries = Vec.new<str>()
   while true {
     let .Some(tool) = items.next_elem()? else { break }
-    fields(tool, ["type", "name", "description", "inputSchema"])?
+    fields(tool, ["type", "name", "description", "inputSchema", "outputSchema"])?
     require(string(tool, "type")? == "tool", "tool definition")?
     let name = string(tool, "name")?
+    if tool.get_field("outputSchema")?.is_some() {
+      require(raw(tool)? == fileDefinition(name)?, "unqualified native definition")?
+    }
     require(!name.is_empty() && !names.contains(name), "unique tool name")?
     require(name.byte(0) < 48 || name.byte(0) > 57, "tool key ordering")?
     let key = quote(name)
@@ -54,6 +57,47 @@ fn interaction(value: std.json.Cursor) -> str fails { std.json.Bad, Unsupported 
   raw(value)?
 }
 
+fn metadata(value: std.json.Cursor) fails { std.json.Bad, Unsupported } {
+  if value.get_field("metadata")? is .Some(meta) {
+    require(meta.kind()? == std.json.Kind.Object, "tool metadata")?
+  }
+}
+
+fn normalizedResult(result: std.json.Cursor) fails { std.json.Bad, Unsupported } {
+  fields(result, ["output", "content", "metadata"])?
+  textParts(result.field("content")?, false)?
+  metadata(result)?
+  let .Some(output) = result.get_field("output")? else { return }
+  if output.kind()? == std.json.Kind.Str { return }
+  fields(output, ["type", "offset", "next", "content"])?
+  require(string(output, "type")? == "text", "file output")?
+  require(output.field("offset")?.as_u64()? > 0, "read offset")?
+  if output.get_field("next")? is .Some(next) {
+    require(next.as_u64()? > 0, "read next")?
+  }
+  let _ = string(output, "content")?
+}
+
+// Tool.runtime.settleError retains these typed settlements in Tool.Error.
+// Neither is a stop interaction, even when its metadata mentions a decline.
+fn wrappedInteraction(inner: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
+  let tag = string(inner, "_tag")?
+  if tag == "Permission.CorrectedError" {
+    fields(inner, ["_tag", "feedback"])?
+    let _ = string(inner, "feedback")?
+    return ""
+  }
+  if tag == "Permission.BlockedError" {
+    fields(inner, ["_tag", "rules", "permission", "resources", "reason"])?
+    require(inner.field("rules")?.kind()? == std.json.Kind.Array, "permission rules")?
+    let _ = string(inner, "permission")?
+    let _: Vec<str> = inner.field("resources")?.decode()?
+    let _ = inner.str_or("reason", "")?
+    return ""
+  }
+  interaction(inner)?
+}
+
 /// Apply Prepared.executeTool's cause filter to a trusted snapshot Exit.
 pub fn executeTool(input: str) -> str fails { std.json.Bad, Unsupported } {
   let exit = document(input)?
@@ -61,8 +105,7 @@ pub fn executeTool(input: str) -> str fails { std.json.Bad, Unsupported } {
   if string(exit, "_tag")? == "Success" {
     fields(exit, ["_id", "_tag", "value"])?
     let result = exit.field("value")?
-    fields(result, ["content"])?
-    textParts(result.field("content")?, false)?
+    normalizedResult(result)?
     return input.clone()
   }
   fields(exit, ["_id", "_tag", "cause"])?
@@ -85,11 +128,12 @@ pub fn executeTool(input: str) -> str fails { std.json.Bad, Unsupported } {
       require(tag == "Fail", "reason")?
       fields(reason, ["_tag", "error"])?
       let err = reason.field("error")?
-      fields(err, ["_tag", "message", "error"])?
+      fields(err, ["_tag", "message", "error", "metadata"])?
+      metadata(err)?
       require(string(err, "_tag")? == "Tool.Error", "Tool.Error")?
       let _ = string(err, "message")?
       if err.get_field("error")? is .Some(inner) {
-        let value = interaction(inner)?
+        let value = wrappedInteraction(inner)?
         if first.is_empty() { first = move value }
       }
     }

@@ -57,18 +57,29 @@ fn historyParts(role: str, content: std.json.Cursor) fails { std.json.Bad, Unsup
       fields(part, ["type", "text"])?
       let _ = string(part, "text")?
     } else if kind == "tool-call" && role == "assistant" {
-      fields(part, ["type", "id", "name", "input"])?
+      fields(part, ["type", "id", "name", "input", "providerExecuted"])?
+      require(!part.bool_or("providerExecuted", false)?, "local tool call")?
       let _ = string(part, "id")?
       let _ = string(part, "name")?
       let _ = part.field("input")?
     } else if kind == "tool-result" && role == "tool" {
-      fields(part, ["type", "id", "name", "result"])?
+      fields(part, ["type", "id", "name", "result", "providerExecuted"])?
+      require(!part.bool_or("providerExecuted", false)?, "local tool result")?
       let _ = string(part, "id")?
       let _ = string(part, "name")?
       let result = part.field("result")?
       fields(result, ["type", "value"])?
       if string(result, "type")? == "content" {
         textParts(result.field("value")?, false)?
+      } else if string(result, "type")? == "error" {
+        let value = result.field("value")?
+        fields(value, ["error", "content"])?
+        let error = value.field("error")?
+        fields(error, ["type", "message"])?
+        let code = string(error, "type")?
+        require(code == "tool.execution" || code == "permission.rejected", "tool error history")?
+        let _ = string(error, "message")?
+        textParts(value.field("content")?, false)?
       } else {
         require(string(result, "type")? == "text", "tool result")?
         let _ = string(result, "value")?
