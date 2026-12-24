@@ -25,8 +25,7 @@ cp "$here/../driver.blood.in" tools/driver.blood
 blood build runner.tools.main -o "$work/compare"
 tapes="$work/compatibility/opencode"
 cat "$tapes/permissions.mjs" > "$work/check.mjs"
-sed '/^      traces.push({ index, name, queries, events, exit })$/r '"$here"'/compare.mjs' "$here/../oracle.mjs" >> "$work/check.mjs"
-grep -q "native host comparisons matched" "$work/check.mjs"
+python3 "$here/fixture.py" >> "$work/check.mjs"
 cd "$oracle/packages/core"
 env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" TAPES="$tapes" ROOT="$work/root" \
   NATIVE="$work/native" BINARY="$work/compare" OUT="$work/trace.jsonl" timeout 120 bun --no-install run - < "$work/check.mjs"
