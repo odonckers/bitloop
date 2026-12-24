@@ -29,3 +29,9 @@ test "overflow recovery takes precedence over retry and publishes nothing" {
     assert result.events.is_empty()
     assert result.outcome == r#"{"_tag":"Compacted"}"#
 }
+
+test "unsupported permission profiles cannot resume a recorded tool" {
+    let tape = r#"{"sessionID":"ses_record","assistantMessageID":"msg_record","agent":"build","clock":0,"model":{},"cost":[],"events":[{"type":"tool-call","id":"call_local","name":"edit","input":{"filePath":"C:/x"}},{"type":"finish","reason":"tool-calls"}],"decision":{"id":"per_edit","reply":"once"},"toolResult":{"content":[{"type":"text","text":"ok"}]}}"#
+    let accepted = attempt(tape) ?? return
+    assert accepted.events.is_empty()
+}

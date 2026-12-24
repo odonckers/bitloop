@@ -14,11 +14,30 @@ priv fn interaction(mut s: Step, i: u64, tape: std.json.Cursor) -> bool fails { 
     let args = std.json.Cursor.new(s.tools[i].input)
     let resource = if args.opt_str("filePath")? is .Some(path) { quote(path) } else { quote(args.field("command")?.as_str()?) }
     let source = "{\"type\":\"tool\",\"messageID\":$message,\"id\":$call}"
-    let asked = "{\"id\":$request,\"sessionID\":$session,\"action\":$action,\"resources\":[$resource],\"source\":$source}"
-    s.events.push(Publication { kind: "permission.asked", data: asked })
-    let answer = "{\"sessionID\":$session,\"requestID\":$request,\"reply\":${quote(reply)}}"
-    s.events.push(Publication { kind: "permission.replied", data: answer })
-    reply == "reject"
+    let input = "{\"id\":$request,\"sessionID\":$session,\"agent\":${quote(s.agent)},\"action\":$action,\"resources\":[$resource],\"source\":$source}"
+    let rules = r#"[{"action":"*","resource":"*","effect":"ask"}]"#
+    let service = runner.permission.Service.new()
+    let pending = service.assert_permission(input, rules) ?? { fail Unsupported { reason: "permission profile" } }
+    if pending.is_some() { fail Unsupported { reason: "expected suspended assertion" } }
+    let expected = "{\"id\":$request,\"reply\":${quote(reply)}}"
+    if compact(decision)? != expected { fail Unsupported { reason: "permission decision fields" } }
+    let answer = "{\"requestID\":$request,\"reply\":${quote(reply)}}"
+    let exit = service.reply(answer) ?? { fail Unsupported { reason: "permission answer" } }
+    let success = r#"{"_id":"Exit","_tag":"Success"}"#
+    if exit != success || service.settled.len() != 1 || quote(service.settled[0].id) != request {
+        fail Unsupported { reason: "unresolved permission" }
+    }
+    for event in service.events {
+        let pair = std.json.Cursor.new(event).field("publish")?
+        let .Some(def) = pair.next_elem()? else { fail Unsupported { reason: "missing definition" } }
+        let kind = def.field("type")?.as_str()?
+        let .Some(data) = pair.next_elem()? else { fail Unsupported { reason: "missing data" } }
+        s.events.push(Publication { kind, data: compact(data)? })
+    }
+    let settled = service.settled[0].exit
+    if settled == success { return false }
+    if settled == r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Die","defect":{"_tag":"Permission.DeclinedError"}}]}}"# { return true }
+    fail Unsupported { reason: "unqualified assertion exit" }
 }
 
 priv fn definition(kind: str) -> str {
