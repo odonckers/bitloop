@@ -1,0 +1,72 @@
+// OpenCode permission/policy.ts and permission.ts, MIT. See LICENSE.opencode.
+namespace runner.permission
+
+/// Outside the recorded OpenCode profile. No permission decision was made.
+pub struct Unsupported {}
+
+@derive(std.Json)
+struct Source { type: str, messageID: str, id: str }
+
+@derive(std.Json)
+struct Input {
+  id: str,
+  sessionID: str,
+  agent: str,
+  action: str,
+  resources: Vec<str>,
+  source: Source,
+}
+
+@derive(std.Json)
+struct Rule { action: str, resource: str, effect: str }
+
+fn compact<T: std.Json>(raw: str) -> T fails { Unsupported } {
+  let value = std.json.decode<T>(raw) ?? { fail Unsupported {} }
+  if std.json.encode(value) != raw { fail Unsupported {} }
+  value
+}
+
+fn input_of(raw: str) -> Input fails { Unsupported } {
+  let input = compact<Input>(raw)?
+  if !input.id.starts_with("per") || !input.sessionID.starts_with("ses") ||
+      input.agent != "build" || input.source.type != "tool" ||
+      (input.action != "read" && input.action != "edit" && input.action != "bash") {
+    fail Unsupported {}
+  }
+  for resource in input.resources {
+    if resource.contains(":") || resource.contains("\\") || resource.starts_with("//") {
+      fail Unsupported {}
+    }
+  }
+  input
+}
+
+fn literal(pattern: str) -> bool {
+  pattern == "*" || (!pattern.contains("*") && !pattern.contains("?") && !pattern.contains("\\"))
+}
+
+fn relevant(raw: str, action: str) -> Vec<Rule> fails { Unsupported } {
+  let rules = compact<Vec<Rule>>(raw)?
+  let selected = Vec.new<Rule>()
+  for rule in move rules {
+    if !literal(rule.action) || !literal(rule.resource) ||
+        (rule.effect != "allow" && rule.effect != "ask" && rule.effect != "deny") {
+      fail Unsupported {}
+    }
+    if rule.action == "*" || rule.action == action { selected.push(move rule) }
+  }
+  selected
+}
+
+fn evaluate_all(input: Input, rules: Vec<Rule>) -> str {
+  let result = "allow"
+  for resource in input.resources {
+    let effect = "ask"
+    for rule in rules {
+      if rule.resource == "*" || rule.resource == resource { effect = rule.effect.clone() }
+    }
+    if effect == "deny" { return "deny" }
+    if effect == "ask" { result = "ask" }
+  }
+  result
+}
