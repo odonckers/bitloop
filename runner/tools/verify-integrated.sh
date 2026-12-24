@@ -12,7 +12,7 @@ blood --version | grep '^blood 0\.0\.22 '
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 pin=5b75f284d622fc70b12a3e6889317ff896b01575
-git -C "${2:-$package}" archive "$pin" compatibility/opencode | tar xf - -C "$work"
+git -C "${2:-$package/..}" archive "$pin" compatibility/opencode | tar xf - -C "$work"
 mkdir "$work/home" "$work/root" "$work/runner"
 export HOME="$work/home" TMPDIR="$work/home"
 (cd "$package" && find . -type f -name '*.blood' ! -path './.blood/*' ! -path './acp/*' -exec cp --parents {} "$work/runner/" \;)
