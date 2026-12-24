@@ -3,7 +3,9 @@ import json
 import os
 import select
 import subprocess
+import ssl
 import sys
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
 
@@ -25,6 +27,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "text/event-stream" if status != 201 else "text/html")
         self.send_header("Location", base + "/200")
+        self.send_header("Retry-After", "2.5")
+        self.send_header("X-Should-Retry", "false")
         self.end_headers()
         if status == 202:
             self.wfile.write(b'data: {"choices":[{"delta":{"content":"first"}}]}\n\n')
@@ -61,6 +65,9 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         assert error["_tag"] == "AI.Error" and error["reason"]["_tag"] == tag
         if status >= 300:
             assert error["reason"]["http"]["status"] == status
+            assert error["reason"]["http"]["headers"] == {"x-should-retry": "false"}
+            if status in (429, 503):
+                assert error["reason"]["retryAfterMs"] == 2500
     assert len(requests) == 7
     # Pass only a cancellation pipe as descriptor 3 to the driver.
     url = base + "/202"
@@ -86,3 +93,54 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                 proc.kill()
     server.shutdown()
 print("HTTP failures, redaction, redirect denial and blocked-read interruption passed")
+
+# Exercise certificate rejection with the normal driver. The optional second
+# driver trusts the temporary loopback certificate for this test alone.
+
+certificate = Path(driver).parent / "fixture.pem"
+pair = subprocess.run([
+    "openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
+    "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+    "-keyout", "/dev/stdout", "-out", "/dev/stdout"
+], capture_output=True, check=True).stdout
+public = b"-----BEGIN CERTIFICATE-----"
+certificate.write_bytes(pair[pair.index(public):])
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+fd = os.memfd_create("fixture")
+try:
+    os.write(fd, pair)
+    os.lseek(fd, 0, os.SEEK_SET)
+    ctx.load_cert_chain(f"/proc/self/fd/{fd}")
+finally:
+    os.close(fd)
+    del pair
+
+
+class Secure(Handler):
+    def do_POST(self):
+        if self.headers.get("Authorization") != "Bearer " + canary.decode():
+            self.send_error(400)
+            return
+        super().do_POST()
+
+
+with ThreadingHTTPServer(("127.0.0.1", 0), Secure) as server:
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    Thread(target=server.serve_forever, daemon=True).start()
+    base = f"https://127.0.0.1:{server.server_port}"
+    url = base + "/401"
+    before = len(requests)
+    result = subprocess.run([driver, url, "tls"], input=body(url), capture_output=True, timeout=5, check=True)
+    assert len(requests) == before
+    assert json.loads(result.stdout)["reason"]["code"] == "ERR_TLS_CERT_VERIFY"
+    assert not result.stderr and canary not in result.stdout
+    if len(sys.argv) > 2:
+        for status in (401, 302):
+            url = base + "/" + str(status)
+            result = subprocess.run([sys.argv[2], url, "tls"], input=body(url), capture_output=True,
+                                    cwd=certificate.parent, timeout=5, check=True)
+            assert json.loads(result.stdout)["reason"]["http"]["status"] == status
+            assert not result.stderr and canary not in result.stdout
+        assert len(requests) == before + 2
+    server.shutdown()
+print("TLS peer verification and credential isolation passed")

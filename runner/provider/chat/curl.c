@@ -1,6 +1,7 @@
 // ABI bridge for libcurl's variadic options and push callback. One easy handle
 // per request. Blood owns request policy, framing, events and error mapping.
 #include <curl/curl.h>
+#include <errno.h>
 #include <poll.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -78,6 +79,29 @@ failed:
   return 0;
 }
 
+// Only the Blood adapter's fixed list of retry headers crosses the ABI.
+uint64_t heme_chat_response(uint64_t handle, const char *name, unsigned char *buf, size_t cap) {
+  struct transfer *t = (void *)(uintptr_t)handle;
+  struct curl_header *header = NULL;
+  if (curl_easy_header(t->easy, name, 0, CURLH_HEADER, -1, &header) != CURLHE_OK) return 0;
+  size_t len = strlen(header->value);
+  if (len > cap) return 0;
+  memcpy(buf, header->value, len);
+  return len;
+}
+
+int32_t heme_chat_cancelled(uint64_t handle) {
+  struct transfer *t = (void *)(uintptr_t)handle;
+  if (t->cancel < 0) return 0;
+  struct pollfd fd = { t->cancel, POLLIN, 0 };
+  int result;
+  do {
+    result = poll(&fd, 1, 0);
+  } while (result < 0 && errno == EINTR);
+  if (!result) return 0;
+  return (fd.revents & (POLLIN | POLLHUP)) ? -2 : -1;
+}
+
 // 0 EOF, -1 transport, -2 interrupted, -3 timeout, -4 content type,
 // -(1000 + status) HTTP failure. Never return a server error body or header.
 int32_t heme_chat_read(uint64_t handle, unsigned char *buf, size_t capacity) {
@@ -88,9 +112,8 @@ int32_t heme_chat_read(uint64_t handle, unsigned char *buf, size_t capacity) {
     t->attached = 1;
   }
   for (;;) {
-    struct pollfd fd = { t->cancel, POLLIN, 0 };
-    if (t->cancel >= 0 && poll(&fd, 1, 0) != 0)
-      return (fd.revents & (POLLIN | POLLHUP)) ? -2 : -1;
+    int cancelled = heme_chat_cancelled(handle);
+    if (cancelled) return cancelled;
     if (t->paused) {
       t->paused = 0;
       if (curl_easy_pause(t->easy, CURLPAUSE_CONT) != CURLE_OK) return -1;
@@ -107,7 +130,7 @@ int32_t heme_chat_read(uint64_t handle, unsigned char *buf, size_t capacity) {
     }
     long status = 0;
     if (curl_easy_getinfo(t->easy, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK) return -1;
-    if (status >= 300) return (int32_t)(-1000 - status);
+    if (status >= 300 && (t->used || t->ended)) return (int32_t)(-1000 - status);
     if (t->used) {
       char *type = NULL;
       if (curl_easy_getinfo(t->easy, CURLINFO_CONTENT_TYPE, &type) != CURLE_OK ||
@@ -119,6 +142,7 @@ int32_t heme_chat_read(uint64_t handle, unsigned char *buf, size_t capacity) {
       t->used = 0;
       return (int32_t)n;
     }
+    if (t->ended && t->result == CURLE_PEER_FAILED_VERIFICATION) return -5;
     if (t->ended) return t->result == CURLE_OK ? 0 : t->result == CURLE_OPERATION_TIMEDOUT ? -3 : -1;
     struct curl_waitfd wait = { t->cancel, CURL_WAIT_POLLIN, 0 };
     if (curl_multi_poll(t->multi, &wait, t->cancel >= 0 ? 1 : 0, 1000, NULL) != CURLM_OK) return -1;

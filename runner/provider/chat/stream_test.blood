@@ -10,3 +10,27 @@ test "chat SSE preserves fragmented UTF-8 and emits finish only at DONE" {
   assert state.done
   assert state.events[3] == r#"{"type":"finish","reason":"stop","raw":"stop"}"#
 }
+
+test "chat missing finish and stream failures are terminal" {
+  let state = Decoder {}
+  feed(mut state, "data: [DONE]\n\n")?
+  assert state.done && state.error.contains("incomplete-stream")
+  let rate = Decoder {}
+  frame(mut rate, r#"{"error":{"message":"synthetic-reflection","code":429}}"#)?
+  assert !rate.error.contains("synthetic-reflection")
+  assert rate.done && runner.errors.classify(rate.error)?.retryable
+  let bad = Decoder {}
+  frame(mut bad, r#"{"choices":[{"delta":{"content":"ignored"},"finish_reason":"network_error"}]}"#)?
+  assert bad.done && bad.events.is_empty()
+  assert bad.error.contains("internal")
+}
+
+test "chat multi-line frame finalizes pending tool identity" {
+  let state = Decoder {}
+  feed(mut state, "data: {\"choices\":\rdata: [{\"delta\":{\"tool_calls\":[{\"id\":\"c\",\"index\":0}]}}]}\r\r")?
+  assert state.events.is_empty()
+  frame(mut state, r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"{bad"}}]},"finish_reason":"stop"}]}"#)?
+  halt(mut state)?
+  assert state.events[3] == r#"{"type":"tool-input-error","id":"c","name":"read","raw":"{bad"}"#
+  assert state.events[4] == r#"{"type":"finish","reason":"tool-calls","raw":"stop"}"#
+}

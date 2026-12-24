@@ -5,6 +5,7 @@ import { OpenAIChat } from "./src/protocols/openai-chat.ts"
 
 const requests = []
 let response
+let httpStatus = 200
 const server = Bun.serve({
   hostname: "127.0.0.1", port: 0,
   async fetch(req) {
@@ -12,7 +13,7 @@ const server = Bun.serve({
     assert.equal(new URL(req.url).pathname, "/v1/chat/completions")
     assert.equal(req.headers.has("authorization"), false)
     requests.push(await req.text())
-    return new Response(response, { headers: { "content-type": "text/event-stream" } })
+    return new Response(response, { status: httpStatus, headers: { "content-type": "text/event-stream" } })
   }
 })
 const baseURL = "http://127.0.0.1:" + server.port + "/v1"
@@ -26,13 +27,13 @@ const request = {
   messages: [{ role: "user", id: "msg_u", content: [{ type: "text", text: '雪\n"quoted"' }] }]
 }
 const choice = (delta, finish_reason = null) => ({ choices: [{ delta, finish_reason }] })
-async function compare(label, frames, input = request) {
+async function compare(label, frames, input = request, failure = undefined) {
   requests.length = 0
-  response = ": keepalive\r\n" + frames.map(x => "data: " + JSON.stringify(x) + "\r\n\r\n").join("") + "data: [DONE]\n\n"
+  response = ": keepalive\r\ndata: null\r\n\r\ndata: : keepalive\n\n" + frames.map(x => "data: " + JSON.stringify(x) + "\r\n\r\n").join("") + "data: [DONE]\n\n"
   const events = []
-  await Effect.runPromise(Effect.gen(function* () {
+  const upstream = await Effect.runPromiseExit(Effect.gen(function* () {
     const ai = yield* AI.Service
-    yield* Stream.runForEach(ai.stream({ ...input, model: { ...model, api } }, {}),
+    yield* Stream.runForEach(ai.stream({ ...input, model: { ...input.model, api } }, {}),
       e => Effect.sync(() => events.push(JSON.stringify(e))))
   }).pipe(Effect.provide(AI.layerFetch)))
   const p = Bun.spawn([process.argv[2], baseURL], {
@@ -43,6 +44,23 @@ async function compare(label, frames, input = request) {
   assert.equal(err, "")
   assert.equal(requests.length, 2)
   assert.equal(requests[1], requests[0])
+  if (failure) {
+    assert.equal(upstream._tag, "Failure")
+    const reference = upstream.cause.reasons[0].error.reason
+    const received = JSON.parse(out)
+    assert.equal(received._tag, "AI.Error")
+    assert.equal(received.reason._tag, reference._tag)
+    assert.equal(received.reason.problem, reference.problem)
+    assert.equal(received.reason._tag, failure)
+    assert.equal(received.reason.body, undefined)
+    assert.equal(received.reason.http?.url, undefined)
+    assert.deepEqual(received.cause, received.reason)
+    assert(!out.includes("synthetic-reflection"))
+    assert.notEqual(out, JSON.stringify(upstream.cause.reasons[0].error) + "\n")
+    console.log(label, "matched error category with separate redaction checks")
+    return
+  }
+  assert.equal(upstream._tag, "Success")
   assert.equal(out, events.join("\n") + "\n")
   console.log(label, "matched", events.length, "events and POST bytes")
 }
@@ -65,12 +83,44 @@ try {
     ] }),
     choice({ tool_calls: [{ index: 0, function: { arguments: '"a"}' } }] }, "stop")
   ], prepared)
+  await compare("malformed arguments", [
+    choice({ tool_calls: [{ index: 0, id: "bad", function: { name: "read", arguments: "{bad" } }] }, "tool_calls")
+  ], prepared)
+  await compare("pending identity", [
+    choice({ tool_calls: [{ index: 1, id: "c", function: { arguments: '{"path":"a' } }] }),
+    choice({ tool_calls: [{ index: 1, function: { name: "read" } }] }),
+    choice({ tool_calls: [{ function: { arguments: 'b"}' } }] }, "tool_calls")
+  ], prepared)
+  await compare("parallel aliases", [
+    choice({ tool_calls: [
+      { index: 0, id: "c1", function: {name: "read", arguments: "{}"} },
+      { index: 0, id: "c2", function: {name: "read", arguments: "{"} }
+    ] }),
+    choice({ tool_calls: [{index: 0, function: {arguments: "}"}}] }, "tool_calls")
+  ], prepared)
+  await compare("interrupted arguments", [
+    choice({ tool_calls: [{index: 0, id: "cut", function: {name: "read", arguments: "{"}}] }, "length")
+  ], prepared)
+  for (const provider of ["openai", "moonshotai", "deepseek", "zai", "togetherai"]) {
+    await compare(provider, [choice({ content: "ok" }, "stop")], {
+      ...prepared, model: { ...model, provider }
+    })
+  }
   await compare("history", [choice({ content: "done" }, "stop")], {
     ...prepared, messages: [...prepared.messages,
       { role: "assistant", content: [{ type: "tool-call", id: "call_0", name: "read", input: { path: "a" } }] },
       { role: "tool", content: [{ type: "tool-result", id: "call_0", name: "read", result: {type:"text", value:"ok"} }] }
     ]
   })
+  await compare("large frame", [choice({ content: "雪".repeat(18000) }), choice({}, "stop")])
+  await compare("empty stream", [], request, "Provider")
+  await compare("provider error", [choice({}, "error")], request, "Provider")
+  await compare("network error", [choice({}, "network_error")], request, "Provider")
+  await compare("in-band rate limit", [{ error: { message: "synthetic-reflection", code: 429 } }], request, "RateLimit")
+  for (const [status, tag] of [[401, "Authentication"], [402, "QuotaExceeded"], [409, "Provider"], [413, "PayloadTooLarge"], [429, "RateLimit"], [503, "Provider"]]) {
+    httpStatus = status
+    await compare("HTTP " + status, [], request, tag)
+  }
 } finally {
   server.stop(true)
 }

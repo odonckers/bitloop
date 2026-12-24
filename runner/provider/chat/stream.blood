@@ -2,7 +2,10 @@
 // Copyright (c) 2025 opencode. See ../../LICENSE.opencode.
 namespace runner.provider.chat
 
+struct Alias { wire: u64, index: u64 }
+
 struct Call {
+  started: bool = false
   index: u64
   id: str
   name: str
@@ -10,6 +13,10 @@ struct Call {
 }
 
 struct Decoder {
+  aliases: Vec<Alias> = Vec.new<Alias>()
+  latest: u64 = 0
+  nextIndex: u64 = 0
+  argumentBytes: u64 = 0
   line: std.bytes.Bytes = std.bytes.Bytes.new()
   cr: bool = false
   data: str = ""
@@ -41,10 +48,18 @@ fn halt(mut s: Decoder) fails { std.json.Bad, runner.Unsupported } {
   }
   if s.reason == "stop" || s.reason == "tool-calls" {
     for call in s.calls {
-      let info = "\"id\":${call.id},\"name\":${call.name}"
-      let input = if call.args.is_empty() { "{}" } else { std.json.Value.parse(call.args)?.encode() }
+      if !call.started { fail runner.Unsupported { reason: "missing chat tool identity" } }
+    }
+    for call in s.calls {
+      let info = identity(call)
+      let args = if call.args.is_empty() { "{}" } else { call.args.clone() }
+      let parsed: Option<std.json.Value> = try std.json.Value.parse(args)
       s.events.push("{\"type\":\"tool-input-end\",$info}")
-      s.events.push("{\"type\":\"tool-call\",$info,\"input\":$input}")
+      if parsed is .Some(value) {
+        s.events.push("{\"type\":\"tool-call\",$info,\"input\":${value.encode()}}")
+      } else {
+        s.events.push("{\"type\":\"tool-input-error\",$info,\"raw\":${std.json.encode(args)}}")
+      }
       s.reason = "tool-calls"
     }
   }
@@ -54,34 +69,97 @@ fn halt(mut s: Decoder) fails { std.json.Bad, runner.Unsupported } {
   s.events.push("{\"type\":\"finish\",\"reason\":\"${s.reason}\",\"raw\":$raw${s.usage}}")
 }
 
-priv fn tool(mut s: Decoder, item: std.json.Cursor) fails { std.json.Bad, runner.Unsupported } {
-  let index = item.opt_u64("index")? ?? 0
-  let f = item.field("function")?
+// Pending calls retain their arguments until both identity fields arrive.
+priv fn tool(mut s: Decoder, item: std.json.Cursor, position: u64, many: bool) fails { std.json.Bad, runner.Unsupported } {
+  if item.opt_field("custom")?.is_some() || item.opt_field("extra_content")?.is_some() {
+    fail runner.Unsupported { reason: "custom chat tool" }
+  }
   let id = item.str_or("id", "")?
-  let name = f.str_or("name", "")?
-  let pos = s.calls.len()
-  for i in 0..s.calls.len() {
-    if s.calls[i].index == index { pos = i; break }
+  let name = ""
+  let delta = ""
+  if item.opt_field("function")? is .Some(f) {
+    name = f.str_or("name", "")?
+    delta = f.str_or("arguments", "")?
   }
-  if pos == s.calls.len() {
-    if name.is_empty() || id.is_empty() || pos >= 128 { fail runner.Unsupported { reason: "chat tool identity" } }
-    let key = std.json.encode(id)
-    let label = std.json.encode(name)
-    s.events.push("{\"type\":\"tool-input-start\",\"id\":$key,\"name\":$label}")
-    s.calls.push(Call { index, id: key, name: label })
+  let fallback = if many { position } else { s.latest }
+  let wire = item.opt_u64("index")?
+  let index = wire ?? fallback
+  let matched: Option<u64> = .None
+  if wire.is_some() {
+    for alias in s.aliases {
+      if alias.wire == index { index = alias.index; break }
+    }
   }
-  let call = s.calls[pos]
-  if (!id.is_empty() && call.id != std.json.encode(id)) || (!name.is_empty() && call.name != std.json.encode(name)) {
-    fail runner.Unsupported { reason: "chat tool changed identity" }
+  for call in s.calls {
+    if !id.is_empty() && call.id == id { matched = .Some(call.index) }
   }
-  let delta = f.str_or("arguments", "")?
-  if delta.is_empty() { return }
-  if s.calls[pos].args.len() + delta.len() > 1048576 { fail runner.Unsupported { reason: "chat tool size" } }
+  if wire.is_none() { index = matched ?? index }
+  for call in s.calls {
+    if call.index == index && !id.is_empty() && !call.id.is_empty() && call.id != id {
+      index = matched ?? s.nextIndex
+      if wire is .Some(key) {
+        let updated = false
+        for i in 0..s.aliases.len() {
+          if s.aliases[i].wire == key { s.aliases[i].index = index; updated = true; break }
+        }
+        if !updated { s.aliases.push(Alias { wire: key, index }) }
+      }
+      break
+    }
+  }
+  if index > 4294967294 { fail runner.Unsupported { reason: "chat tool index" } }
+  s.latest = index
+  s.nextIndex = std.num.max(s.nextIndex, index + 1)
+  let pos: u64 = 0
+  while pos < s.calls.len() && s.calls[pos].index < index { pos += 1 }
+  if pos == s.calls.len() || s.calls[pos].index != index {
+    if s.calls.len() >= 128 { fail runner.Unsupported { reason: "chat tool count" } }
+    s.calls.insert(pos, Call { index, id: "", name: "" }) ?? fail runner.Unsupported { reason: "chat tool position" }
+  }
+  if s.calls[pos].id.is_empty() { s.calls[pos].id = id }
+  if s.calls[pos].name.is_empty() { s.calls[pos].name = name }
+  if s.argumentBytes + delta.len() > 1048576 { fail runner.Unsupported { reason: "chat tool size" } }
+  s.argumentBytes += delta.len()
   s.calls[pos].args.push(delta)
-  let partial: Option<std.json.Value> = try std.json.Value.parse(s.calls[pos].args)
-  let input = if partial is .Some(value) { value.encode() } else { "{}" }
-  let info = "\"id\":${s.calls[pos].id},\"name\":${s.calls[pos].name}"
+  if s.calls[pos].id.is_empty() || s.calls[pos].name.is_empty() { return }
+  let info = identity(s.calls[pos])
+  if !s.calls[pos].started {
+    s.calls[pos].started = true
+    s.events.push("{\"type\":\"tool-input-start\",$info}")
+    delta = s.calls[pos].args.clone()
+  }
+  if delta.is_empty() { return }
+  let input = partialInput(s.calls[pos].args)
   s.events.push("{\"type\":\"tool-input-delta\",$info,\"text\":${std.json.encode(delta)},\"input\":$input}")
+}
+
+priv fn identity(call: Call) -> str {
+  "\"id\":${std.json.encode(call.id)},\"name\":${std.json.encode(call.name)}"
+}
+
+// Preview only. The final call always parses the original argument bytes.
+priv fn partialInput(input: str) -> str {
+  let complete: Option<std.json.Value> = try std.json.Value.parse(input)
+  if complete is .Some(value) { return value.encode() }
+  let stack = Vec.new<str>()
+  let quoted = false
+  let escape = false
+  for i in 0..input.len() {
+    let b = input.byte(i)
+    if escape { escape = false; continue }
+    if b == 34 { quoted = !quoted; continue }
+    if quoted { escape = b == 92; continue }
+    if b == 123 { stack.push("}") }
+    if b == 91 { stack.push("]") }
+    if b == 125 || b == 93 { let _ = stack.pop() ?? return "{}" }
+    if stack.len() > 128 { return "{}" }
+  }
+  let end = if escape { input.len() - 1 } else { input.len() }
+  let candidate = input[..end].clone()
+  if quoted { candidate.push("\"") }
+  while !stack.is_empty() { candidate.push(stack.pop() ?? return "{}") }
+  let value = std.json.Value.parse(candidate) ?? return "{}"
+  value.encode()
 }
 
 priv fn deltaEvents(mut s: Decoder, delta: std.json.Cursor) fails { std.json.Bad, runner.Unsupported } {
@@ -108,7 +186,13 @@ priv fn deltaEvents(mut s: Decoder, delta: std.json.Cursor) fails { std.json.Bad
   if delta.opt_field("tool_calls")? is .Some(calls) {
     if !s.reason.is_empty() { fail runner.Unsupported { reason: "tool after finish" } }
     let calls = calls
-    while calls.next_elem()? is .Some(item) { tool(mut s, item)? }
+    let peek = calls
+    let many = peek.next_elem()?.is_some() && peek.next_elem()?.is_some()
+    let position: u64 = 0
+    while calls.next_elem()? is .Some(item) {
+      tool(mut s, item, position, many)?
+      position += 1
+    }
   }
 }
 
@@ -129,11 +213,11 @@ priv fn usage(value: std.json.Cursor) -> str fails { std.json.Bad, runner.Unsupp
     if details.opt_u64("reasoning_tokens")? is .Some(n) { reasoning = .Some(n) }
   }
   let total = value.opt_u64("total_tokens")? ?? (input + output)
-  if (cached ?? 0) > input || (written ?? 0) > input - (cached ?? 0) || (reasoning ?? 0) > 4294967295 {
+  if (cached ?? 0) > 4294967295 || (written ?? 0) > 4294967295 || (reasoning ?? 0) > 4294967295 {
     fail runner.Unsupported { reason: "chat usage breakdown" }
   }
   if total == input + output + (reasoning ?? 0) { output += reasoning ?? 0 }
-  let uncached = input - (cached ?? 0) - (written ?? 0)
+  let uncached = input - std.num.min(input, (cached ?? 0) + (written ?? 0))
   let out = ",\"usage\":{\"inputTokens\":$input,\"outputTokens\":$output,\"nonCachedInputTokens\":$uncached"
   if cached is .Some(n) { out.push(",\"cacheReadInputTokens\":$n") }
   if written is .Some(n) { out.push(",\"cacheWriteInputTokens\":$n") }
@@ -143,26 +227,45 @@ priv fn usage(value: std.json.Cursor) -> str fails { std.json.Bad, runner.Unsupp
 }
 
 fn frame(mut s: Decoder, data: str) fails { std.json.Bad, runner.Unsupported } {
+  if data == "null" || data == ": keepalive" { return }
   if data == "[DONE]" { halt(mut s)?; return }
   let check = std.json.Cursor.new(data)
   check.skip_value()?
   if !check.at_end() { fail runner.Unsupported { reason: "chat trailing data" } }
   let event = std.json.Cursor.new(data)
-  if event.opt_field("error")?.is_some() { fail runner.Unsupported { reason: "chat provider error" } }
+  if event.opt_field("error")? is .Some(err) {
+    let _ = err.field("message")?.as_str()?
+    let code = err.u64_or("code", 0) ?? 0
+    if code >= 400 && code < 600 {
+      s.error = transportError(-1000 - code.to_i32(), .None, "")
+    } else {
+      s.error = failure(r#"{"_tag":"Provider","message":"Provider stream error","problem":"unknown"}"#)
+    }
+    s.done = true
+    return
+  }
   let stats = event.opt_field("usage")?
   if stats is .Some(value) { s.usage = usage(value)? }
   let .Some(choices) = event.opt_field("choices")? else { return }
   let .Some(choice) = choices.next_elem()? else { return }
   if stats.is_none() && choice.opt_field("usage")? is .Some(value) { s.usage = usage(value)? }
-  if choice.opt_field("delta")? is .Some(delta) { deltaEvents(mut s, delta)? }
   let reason = choice.str_or("finish_reason", "")?
+  if reason == "error" || reason == "network_error" {
+    s.done = true
+    s.error = if reason == "error" {
+      failure(r#"{"_tag":"Provider","message":"Provider reported an error (finish_reason: error)","problem":"unknown"}"#)
+    } else {
+      failure(r#"{"_tag":"Provider","message":"Provider reported a network error (finish_reason: network_error)","problem":"internal"}"#)
+    }
+    return
+  }
+  if choice.opt_field("delta")? is .Some(delta) { deltaEvents(mut s, delta)? }
   if !reason.is_empty() && s.reason.is_empty() {
     s.reason = match reason {
       "stop" | "end" => "stop"
       "length" | "model_context_window_exceeded" => "length"
       "content_filter" | "sensitive" => "content-filter"
       "function_call" | "tool_calls" => "tool-calls"
-      "error" | "network_error" => fail runner.Unsupported { reason: "chat finish error" }
       _ => "unknown"
     }
     s.raw = choice.str_or("native_finish_reason", reason)?

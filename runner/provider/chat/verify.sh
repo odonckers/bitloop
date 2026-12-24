@@ -12,4 +12,8 @@ trap 'rm -rf -- "$lab"' EXIT
 bash "$here/stage.sh" "$lab/runner"
 (cd "$lab/runner" && blood check && blood build -o "$lab/driver")
 (cd "$fork/packages/ai" && timeout 45 bun --no-install run - "$lab/driver" < "$here/oracle.mjs")
-python3 "$here/negative.py" "$lab/driver"
+# A second, test-only build adds a trust anchor for the synthetic loopback
+# server. Both builds require a valid chain and the correct host name.
+sed -i '/SET(CURLOPT_URL, url);/a\  SET(CURLOPT_CAINFO, "fixture.pem");' "$lab/runner/provider/chat/curl.c"
+(cd "$lab/runner" && blood build -o "$lab/tls-driver")
+python3 "$here/negative.py" "$lab/driver" "$lab/tls-driver"

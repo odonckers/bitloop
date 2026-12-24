@@ -3,7 +3,9 @@ namespace runner.provider.chat
 extern service Curl {
   fn open(url: std.ffi.CStr, body: [u8], cancel: i32) -> u64 = "heme_chat_open"
   fn header(handle: u64, line: std.ffi.CStr) -> i32 = "heme_chat_header"
+  fn response(handle: u64, name: std.ffi.CStr, mut bytes: [u8]) -> u64 = "heme_chat_response"
   fn read(handle: u64, mut bytes: [u8]) -> i32 = "heme_chat_read"
+  fn cancelled(handle: u64) -> i32 = "heme_chat_cancelled"
   fn close(handle: u64) = "heme_chat_close"
 }
 
@@ -49,9 +51,24 @@ struct Session {
   decoder: Decoder = Decoder {}
 }
 
+priv fn responseHeader(h: u64, name: std.ffi.CStr) -> str needs { Curl } {
+  let buf = std.bytes.Bytes.zeroed(64)
+  let size = Curl.response(h, name, mut buf.slice_mut(0, 64))
+  std.text.from_utf8_slice(buf.view_range(0, size)) ?? ""
+}
+
+priv fn httpFailure(h: u64, code: i32) -> str needs { Curl } {
+  let millis = responseHeader(h, c"retry-after-ms")
+  let seconds = responseHeader(h, c"retry-after")
+  transportError(code, retryAfter(millis, seconds), responseHeader(h, c"x-should-retry"))
+}
+
 priv fn next(mut state: Session, fiber: u64) -> runner.provider.Read needs { Curl } fails { runner.Unsupported } {
   let buf = std.bytes.Bytes.zeroed(16384)
   loop {
+    let cancelled = Curl.cancelled(state.transfer)
+    if cancelled == -2 { return .Interrupted(fiber) }
+    if cancelled != 0 { return .Failed(transportError(-1, .None, "")) }
     if !state.decoder.events.is_empty() {
       let raw = state.decoder.events.remove(0) ?? fail runner.Unsupported { reason: "chat queue" }
       return .Event(move raw)
@@ -60,7 +77,8 @@ priv fn next(mut state: Session, fiber: u64) -> runner.provider.Read needs { Cur
     if state.decoder.done { return .Eof }
     let n = Curl.read(state.transfer, mut buf.slice_mut(0, 16384))
     if n == -2 { return .Interrupted(fiber) }
-    if n < 0 { return .Failed(transportError(n)) }
+    if n <= -1000 { return .Failed(httpFailure(state.transfer, n)) }
+    if n < 0 { return .Failed(transportError(n, .None, "")) }
     if n == 0 {
       halt(mut state.decoder) ?? return .Failed(invalid())
     } else {

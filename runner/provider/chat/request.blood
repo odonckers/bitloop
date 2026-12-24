@@ -20,13 +20,14 @@ priv fn lines(parts: std.json.Cursor) -> str fails { std.json.Bad, runner.Unsupp
   std.json.encode(std.text.join(texts, "\n"))
 }
 
-priv fn messages(doc: std.json.Cursor) -> str fails { std.json.Bad, runner.Unsupported } {
+priv fn messages(doc: std.json.Cursor, mut hasHistory: bool, requireReasoning: bool) -> str fails { std.json.Bad, runner.Unsupported } {
   let out = Vec.new<str>()
   let system = doc.field("system")?
   if json(system)? != "[]" { let content = lines(system)?; out.push("{\"role\":\"system\",\"content\":$content}") }
   let history = doc.field("messages")?
   while history.next_elem()? is .Some(message) {
     let role = message.field("role")?.as_str()?
+    if role == "tool" { hasHistory = true }
     let parts = message.field("content")?
     let text = ""
     let calls = Vec.new<str>()
@@ -47,7 +48,8 @@ priv fn messages(doc: std.json.Cursor) -> str fails { std.json.Bad, runner.Unsup
       } else if role == "assistant" && kind == "tool-call" {
         let id = quoted(part, "id")?
         let name = quoted(part, "name")?
-        let args = std.json.encode(json(part.field("input")?)?)
+        hasHistory = true
+        let args = std.json.encode(std.json.Value.parse(json(part.field("input")?)?)?.encode())
         calls.push("{\"id\":$id,\"type\":\"function\",\"function\":{\"name\":$name,\"arguments\":$args}}")
       } else if (role == "user" || role == "assistant") && kind == "text" {
         hasText = true
@@ -58,6 +60,7 @@ priv fn messages(doc: std.json.Cursor) -> str fails { std.json.Bad, runner.Unsup
     if role != "user" && role != "assistant" { fail runner.Unsupported { reason: "chat role" } }
     let content = if !hasText && !calls.is_empty() { "null" } else { std.json.encode(text) }
     let extra = if calls.is_empty() { "" } else { ",\"tool_calls\":[${std.text.join(calls, ",")}]" }
+    if requireReasoning && role == "assistant" { extra.push(",\"reasoning_content\":\"\"") }
     out.push("{\"role\":\"$role\",\"content\":$content$extra}")
   }
   std.text.join(out, ",")
@@ -72,8 +75,21 @@ pub fn body(input: str) -> str fails { std.json.Bad, runner.Unsupported } {
     fail runner.Unsupported { reason: "expected host-authenticated chat model" }
   }
   let id = quoted(model, "id")?
-  let provider = model.field("provider")?.as_str()?
-  let url = api.field("baseURL")?.as_str()?
+  let provider = std.text.ascii_lower_str(model.field("provider")?.as_str()?)
+  let url = std.text.ascii_lower_str(api.field("baseURL")?.as_str()?)
+  let modelID = std.text.ascii_lower_str(model.field("id")?.as_str()?)
+  let deepseek = provider == "deepseek" || url.contains("deepseek.com")
+  let moonshot = provider == "moonshotai" || url.contains("api.moonshot.")
+  let together = provider == "togetherai" || url.contains("api.together.")
+  let nvidia = provider == "nvidia" || url.contains("integrate.api.nvidia.com")
+  let gateway = provider == "cloudflare-ai-gateway" || url.contains("gateway.ai.cloudflare.com")
+  let zai = provider == "zai" || provider == "zai-coding-plan" || provider == "zhipuai" || provider == "zhipuai-coding-plan" || url.contains("api.z.ai") || url.contains("open.bigmodel.cn")
+  let strict = if moonshot || provider == "moonshotai-cn" || together || provider == "together" || nvidia || gateway {
+    ""
+  } else { ",\"strict\":false" }
+  let legacy = deepseek || provider == "moonshotai" || url.contains("api.moonshot.ai") || together || zai || nvidia || gateway ||
+    provider == "cerebras" || url.contains("cerebras.ai") || provider == "chutes" || url.contains("llm.chutes.ai") ||
+    provider == "cloudflare-workers-ai" || url.contains("api.cloudflare.com")
   let defs = doc.field("tools")?
   let tools = Vec.new<str>()
   while defs.next_elem()? is .Some(tool) {
@@ -81,16 +97,21 @@ pub fn body(input: str) -> str fails { std.json.Bad, runner.Unsupported } {
     let name = quoted(tool, "name")?
     let desc = quoted(tool, "description")?
     let params = json(tool.field("inputSchema")?)?
-    tools.push("{\"type\":\"function\",\"function\":{\"name\":$name,\"description\":$desc,\"parameters\":$params,\"strict\":false}}")
+    tools.push("{\"type\":\"function\",\"function\":{\"name\":$name,\"description\":$desc,\"parameters\":$params$strict}}")
   }
-  let history = messages(doc)?
+  let hasHistory = false
+  let history = messages(doc, mut hasHistory, deepseek || modelID.contains("deepseek"))?
   let out = "{\"model\":$id,\"messages\":[$history]"
-  if !tools.is_empty() || history.contains("\"tool_calls\":") || history.contains("\"role\":\"tool\"") {
+  if !tools.is_empty() || hasHistory {
     out.push(",\"tools\":[${std.text.join(tools, ",")}]")
   }
   out.push(",\"stream\":true,\"stream_options\":{\"include_usage\":true}")
+  if zai && !tools.is_empty() && modelID != "glm-4.5" && modelID != "glm-4.5-air" && modelID != "glm-4.5-flash" && modelID != "glm-4.5v" {
+    out.push(",\"tool_stream\":true")
+  }
   if doc.opt_u64("maxTokens")? is .Some(limit) {
-    out.push(",\"max_completion_tokens\":$limit")
+    let key = if legacy { "max_tokens" } else { "max_completion_tokens" }
+    out.push(",\"$key\":$limit")
   }
   if provider == "openai" || provider == "azure" || url.contains("api.openai.com") || url.contains(".openai.azure.com") || url.contains(".cognitiveservices.azure.com") || url.contains(".services.ai.azure.com") {
     out.push(",\"store\":false")

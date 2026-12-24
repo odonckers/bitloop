@@ -1,0 +1,31 @@
+namespace runner.provider.chat
+
+fn accepted(url: str, token: str) -> bool {
+  validate(url, token) ?? return false
+  true
+}
+
+test "chat credentials require a secure route" {
+  assert accepted("https://example.invalid/v1", "fixture")
+  assert accepted("http://127.0.0.1:4000/v1", "")
+  assert !accepted("http://127.0.0.1:4000/v1", "fixture")
+  assert !accepted("http://127.0.0.1:4000@remote.invalid/v1", "")
+  assert !accepted("http://127.0.0.1.evil.invalid:4000/v1", "")
+  assert !accepted("http://example.invalid/v1", "")
+  assert !accepted("https://user@example.invalid/v1", "")
+  assert !accepted("https://example.invalid/v1?key=value", "")
+  assert !accepted("https://example.invalid/v1\r\nX: injected", "")
+  assert !accepted("https://example.invalid/v1", "test\r\nx: bad")
+}
+
+test "chat retry hints reach runner classification without response bodies" {
+  assert (retryAfter("200.1", "10") ?? 0) == 201
+  assert (retryAfter("bad", "1.5") ?? 0) == 1500
+  let error = transportError(-1429, .Some(2000), "false")
+  let result = runner.errors.classify(error)?
+  assert !result.retryable
+  assert result.error.contains("\"retryAfterMs\":2000")
+  assert !result.error.contains("response")
+  assert runner.errors.classify(transportError(-1503, .None, ""))?.retryable
+  assert !runner.errors.classify(transportError(-1401, .None, ""))?.retryable
+}
