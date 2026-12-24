@@ -1,0 +1,57 @@
+// OpenCode core/src/model-retry.ts. MIT notice in ../LICENSE.opencode.
+namespace runner.errors
+
+priv fn certificate(code: str, message: str) -> bool {
+    let text = std.text.ascii_lower_str("$code $message")
+    for pattern in ["err_cert_", "err_tls_cert_", "depth_zero_self_signed_cert",
+        "self_signed_cert_in_chain", "unable_to_verify_leaf_signature",
+        "unable_to_get_issuer_cert", "cert_has_expired", "cert_not_yet_valid",
+        "cert_signature_failure", "cert_revoked", "hostname_mismatch", "unknown_ca",
+        "certificate verify failed", "self signed certificate", "self-signed certificate"] {
+        if text.contains(pattern) { return true }
+    }
+    false
+}
+
+priv fn unreachable(code: str) -> bool {
+    code == "ENOTFOUND" || code == "EAI_AGAIN" || code == "ENETUNREACH" ||
+        code == "EHOSTUNREACH" || code == "ENETDOWN"
+}
+
+// URL.parse subset for conventional provider endpoints. Refuse unsupported
+// host forms rather than guessing the browser's serialized hostname.
+priv fn hostname(url: str) -> str fails { Unsupported } {
+    let at = url.find("://") ?? url.len()
+    if at == url.len() { return "the provider" }
+    let scheme = std.text.ascii_lower_str(url[..at].clone())
+    if scheme != "https" && scheme != "http" && scheme != "ws" && scheme != "wss" {
+        fail Unsupported { reason: "network URL scheme" }
+    }
+    let authority = url[at + 3..].clone().split("/")[0].split("?")[0].split("#")[0]
+    let parts = authority.split("@")
+    let endpoint = parts[parts.len() - 1]
+    if endpoint.starts_with("[") {
+        let end = endpoint.find("]") ?? endpoint.len()
+        if end == endpoint.len() { return "the provider" }
+        let ip = std.sys.Ipv6Addr.parse(endpoint[1..end]) ?? { return "the provider" }
+        let suffix = endpoint[end + 1..]
+        if suffix != "" {
+            if !suffix.starts_with(":") { return "the provider" }
+            if suffix.len() > 1 && (std.num.parse_u64(suffix[1..]) ?? 65536) > 65535 { return "the provider" }
+        }
+        return "[${ip.text()}]"
+    }
+    let address = endpoint.split(":")
+    if address.len() > 2 { fail Unsupported { reason: "network URL address" } }
+    if address.len() == 2 && address[1] != "" {
+        let port = std.num.parse_u64(address[1]) ?? 65536
+        if port > 65535 { return "the provider" }
+    }
+    if address[0] == "" { return "the provider" }
+    for b in std.bytes.of_str(address[0]) {
+        if !std.text.is_ascii_alnum(b) && b != 95 && b != 45 && b != 46 {
+            fail Unsupported { reason: "network URL hostname" }
+        }
+    }
+    std.text.ascii_lower_str(address[0])
+}

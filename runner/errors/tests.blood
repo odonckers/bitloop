@@ -1,0 +1,42 @@
+namespace runner.errors
+
+test "a quota response keeps metadata in session order and honors the HTTP hint" {
+    let result = classify(r#"{"_tag":"AI.Error","reason":{"_tag":"QuotaExceeded","message":"limit","http":{"status":429,"headers":{"x-should-retry":"true"},"url":"https://example.test"},"body":"raw","retryAfterMs":0}}"#)?
+    assert result.error == r#"{"type":"provider.quota","message":"limit","status":429,"response":{"body":"raw"},"retryAfterMs":0}"#
+    assert result.retryable
+}
+
+test "a poll deadline differs from a chunk timeout" {
+    let poll = classify(r#"{"_tag":"AI.Error","reason":{"_tag":"Timeout","message":"late","scope":"poll"}}"#)?
+    assert poll.error == r#"{"type":"provider.timeout","message":"late"}"#
+    assert !poll.retryable
+    let chunk = classify(r#"{"_tag":"AI.Error","reason":{"_tag":"Timeout","message":"late","scope":"chunk"}}"#)?
+    assert chunk.error == r#"{"type":"provider.transport","message":"late"}"#
+    assert chunk.retryable
+}
+
+test "an accepted write remains non-retryable even on DNS failure" {
+    let result = classify(r#"{"_tag":"AI.Error","reason":{"_tag":"Network","message":"offline","code":"ENOTFOUND","url":"https://Api.Example.test:8080/path","operation":"write","delivery":"accepted","transport":"http"}}"#)?
+    assert result.error == r#"{"type":"provider.transport","message":"Can't reach api.example.test. Check the network connection. (offline)"}"#
+    assert !result.retryable
+}
+
+test "an unknown AI reason is unsupported" {
+    let result: Option<Classification> = try classify(r#"{"_tag":"AI.Error","reason":{"_tag":"Unknown","message":"missing"}}"#)
+    assert result.is_none()
+}
+
+test "retry hints are exact, gated on HTTP errors and subordinate to active Go" {
+    let input = r#"{"_tag":"AI.Error","reason":{"_tag":"InvalidRequest","message":"bad","http":{"status":400,"headers":{"x-should-retry":"true"}}}}"#
+    assert classify(input)?.retryable
+    assert !classify(input.replace("400", "399"))?.retryable
+    assert !classify(input.replace("true", "TRUE"))?.retryable
+    let quota = input.replace("InvalidRequest", "QuotaExceeded").replace(r#""message":"bad""#, r#""message":"bad","body":"FreeLimitGoActiveError""#)
+    assert !classify(quota)?.retryable
+}
+
+test "content filtering preserves even an empty response body" {
+    let result = classify(r#"{"_tag":"AI.Error","reason":{"_tag":"ContentFilter","message":"refused","body":""}}"#)?
+    assert result.error == r#"{"type":"provider.content-filter","message":"refused","response":{"body":""}}"#
+    assert !result.retryable
+}

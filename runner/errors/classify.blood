@@ -1,0 +1,84 @@
+// OpenCode packages/ai/src/schema/errors.ts and core/src/session/to-session-error.ts.
+// Copyright (c) 2025 opencode. MIT notice in ../LICENSE.opencode.
+namespace runner.errors
+
+@derive(Show)
+pub struct Unsupported { reason: str }
+
+/// Compact SessionError JSON and the original AIError.isRetryable proposal.
+pub struct Classification { error: str, retryable: bool }
+
+priv fn legacy(tag: str, reason: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
+    match tag {
+        "RateLimit" => "provider.rate-limit"
+        "QuotaExceeded" => "provider.quota"
+        "ContextOverflow" | "PayloadTooLarge" | "MediaLimit" | "InvalidReasoning" |
+        "InvalidRequest" | "JobIncomplete" => "provider.invalid-request"
+        "Authentication" => "provider.auth"
+        "ContentFilter" => "provider.content-filter"
+        "Provider" => match reason.field("problem")?.as_str()? {
+            "internal" => "provider.internal"
+            "unknown" => "provider.unknown"
+            "incomplete-stream" => "provider.invalid-output"
+            _ => fail Unsupported { reason: "provider problem" }
+        }
+        "InvalidOutput" => "provider.invalid-output"
+        "Timeout" => if reason.str_or("scope", "")? == "poll" { "provider.timeout" } else { "provider.transport" }
+        "Network" => "provider.transport"
+        "Unsupported" => "provider.unsupported-operation"
+        "ProviderConfiguration" => "unknown"
+        "Incomplete" => match reason.field("finish")?.field("reason")?.as_str()? {
+            "length" => "output-limit"
+            "content-filter" => "provider.content-filter"
+            "error" => "provider.unknown"
+            "stop" | "unknown" | "tool-calls" => "provider.invalid-output"
+            _ => fail Unsupported { reason: "finish reason" }
+        }
+        _ => fail Unsupported { reason: "AI error reason" }
+    }
+}
+
+priv fn retryable(tag: str, reason: std.json.Cursor, body: str, status: u64) -> bool fails { std.json.Bad } {
+    if tag == "ProviderConfiguration" || (tag == "QuotaExceeded" && body.contains("FreeLimitGoActiveError")) { return false }
+    if status >= 400 {
+        let headers = reason.field("http")?.field("headers")?
+        let hint = headers.str_or("x-should-retry", "")?
+        if hint == "true" || hint == "false" { return hint == "true" }
+    }
+    match tag {
+        "RateLimit" | "Provider" => true
+        "Timeout" => reason.str_or("scope", "")? != "poll"
+        "Network" => {
+            let delivery = reason.str_or("delivery", "")?
+            let operation = reason.field("operation")?.as_str()?
+            delivery != "rejected" && (delivery != "accepted" || operation == "read")
+        }
+        _ => false
+    }
+}
+
+/// Consume one serialized OpenCode AIError. No retry schedule or live effects.
+pub fn classify(error: str) -> Classification fails { std.json.Bad, Unsupported } {
+    let input = std.json.Cursor.new(error)
+    let .Some(_) = input.next_doc()? else { fail Unsupported { reason: "missing error" } }
+    let value = std.json.Cursor.new(error)
+    if !input.at_end() || value.field("_tag")?.as_str()? != "AI.Error" {
+        fail Unsupported { reason: "expected one AI.Error" }
+    }
+    let reason = value.field("reason")?
+    let tag = reason.field("_tag")?.as_str()?
+    let status = if reason.opt_field("http")? is .Some(http) { http.field("status")?.as_u64()? } else { 0 }
+    let body = reason.str_or("body", "")?
+    let detail = resolve(tag, reason, status, body)?
+    let kind = std.json.encode(detail.kind)
+    let message = std.json.encode(detail.message)
+    let json = "{\"type\":$kind,\"message\":$message"
+    if status != 0 { json.push(",\"status\":$status") }
+    if reason.opt_field("body")?.is_some() {
+        let raw = std.json.encode(body)
+        json.push(",\"response\":{\"body\":$raw}")
+    }
+    if reason.opt_u64("retryAfterMs")? is .Some(ms) { json.push(",\"retryAfterMs\":$ms") }
+    json.push("}")
+    Classification { error: json, retryable: retryable(tag, reason, body, status)? }
+}
