@@ -1,82 +1,133 @@
 namespace runner.acp
 
-// Only the TestLLM request captured by oracle.py is available in this lab.
-layer Recording: runner.provider.AI {
-  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 fails { runner.Unsupported } {
-    if request != recorded_request() || options.is_some() || context.is_some() {
-      fail runner.Unsupported { reason: "outside recorded TestLLM request" }
-    }
-    0
-  }
-  fn pull(mut handle: u64) -> runner.provider.Read fails { runner.Unsupported } {
-    let events = recorded_events()
-    if handle == events.len() { return .Eof }
-    let event = events[handle].clone()
-    handle += 1
-    return .Event(move event)
-  }
-  fn close(handle: u64) {}
+// Test-only bridge to the pinned TestLLM and the two fixed fixture scripts.
+// No path, program, environment, or executable input comes from the ACP peer.
+fn invoke(script: str, move args: Vec<str>) -> str needs { std.sys.Process }
+    fails { std.sys.IoError, Invalid } {
+  let cmd = std.sys.command(bun())
+  cmd.cwd = lab()
+  cmd.env = .Some([])
+  cmd.timeout_ns = 10000000000
+  cmd.args.push("--no-install")
+  cmd.args.push(script.clone())
+  for arg in move args { cmd.args.push(move arg) }
+  let result = std.sys.Process.run_status(cmd)?
+  if result.status != std.sys.Exit.Code(0) { fail Invalid {} }
+  result.stdout.trim()
 }
 
-fn read_fixture() -> str fails { std.sys.IoError, std.Malformed } {
-  provide { std.sys.MemFs } {
-    std.sys.write_text("value.js", "export default 1\n")?
-    let text = quote(std.sys.Fs.read_text("value.js")?)
-    "{\"toolResult\":{\"content\":[{\"type\":\"text\",\"text\":$text}]}}"
+fn execute(p: Projection, mut value: str) -> str needs { std.sys.Process }
+    fails { std.sys.IoError, Invalid, std.json.Bad } {
+  let result = invoke("effect.mjs", [p.call.clone(), p.name.clone(), p.args.clone(), value.clone()])?
+  if p.name == "edit" {
+    value = std.json.Cursor.new(result).field("content")?.index(0)?.field("text")?.as_str()?
   }
+  "{\"toolResult\":$result}"
 }
 
-fn forward(mut p: Projection, mut history: Vec<runner.Publication>, move rows: Vec<runner.Publication>)
-    needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, Invalid } {
-  for event in move rows {
+// The same bus envelope as runner/outer/session_main.blood.txt.
+fn deliver(mut p: Projection, session: runner.outer.Session) needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, Invalid, std.json.Bad } {
+  while p.sent < session.replay.events.len() {
+    let event = session.replay.events[p.sent]
+    std.sys.Stdio.write_err_bytes(busLine(event))?
     project(mut p, event)?
-    history.push(move event)
+    p.sent += 1
   }
 }
 
-fn run_step(mut reader: Reader, mut p: Projection, id: u64) needs { std.sys.Stdio }
+fn observe_batch(mut p: Projection, mut session: runner.outer.Session, mut stream: runner.Stream)
+    needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, Invalid, std.json.Bad, runner.outer.InvalidRecording } {
+  runner.outer.observe(mut session, runner.drain(mut stream))?
+  deliver(mut p, session)?
+}
+
+fn respond_to_tool(mut reader: Reader, p: Projection, mut stream: runner.Stream,
+    mut policy: runner.retry.Policy, n: u64, mut value: str, mut coordinator: Option<u64>)
+    -> runner.Attempt needs { std.sys.Stdio, std.sys.Process }
     fails { std.sys.IoError, std.Malformed, Invalid, std.json.Bad, runner.Unsupported } {
-  let header = fixture()
-  let stream = runner.begin(header)?
-  let policy = runner.retry.make()
-  let history = Vec.new<runner.Publication>()
-  let provider = provide { Recording } {
-    runner.provider.drain(runner.provider.Prepared { request: recorded_request() })?
+  let answer = wait_for_reply(mut reader, p)?
+  if answer is .Cancel { return runner.cancel(mut stream, owner(n), mut policy)? }
+  let key = quote(p.pending)
+  let option = if answer is .Once { "once" } else { "reject" }
+  let allowed = runner.reply(mut stream, "{\"requestID\":$key,\"reply\":\"$option\"}")?
+  if allowed != (answer is .Once) { fail Invalid {} }
+  let exit = if allowed {
+    execute(p, mut value)?
+  } else {
+    coordinator = .Some(interruptor(n))
+    let fiber = owner(n)
+    "{\"fiberId\":$fiber}"
   }
-  if !(provider.exit is .Success) { fail Invalid {} }
-  let events = std.json.Cursor.new(provider.events)
+  runner.finish(mut stream, exit, mut policy)?
+}
+
+fn consume(mut reader: Reader, mut p: Projection, mut session: runner.outer.Session, mut value: str)
+    needs { std.sys.Stdio, std.sys.Process }
+    fails { std.sys.IoError, std.Malformed, Invalid, std.json.Bad, runner.Unsupported, runner.outer.InvalidRecording } {
+  let n = session.replay.decisions.len()
+  let request = runner.outer.nextRequest(mut session, context_json())?
+  std.sys.Stdio.write_err_bytes("{\"request\":$request}\n")?
+  let raw = invoke("model.mjs", ["$n", request.clone()])?
+  let events = std.json.Cursor.new(raw)
+  let sid = quote(session.id)
+  let ordinal = n + 2
+  let header = "{\"sessionID\":$sid,\"assistantMessageID\":\"msg_turn_$ordinal\",\"agent\":\"build\",\"clock\":0,\"model\":{\"id\":\"fake-model\",\"providerID\":\"fake\"},\"cost\":[],\"lastStep\":false}"
+  let stream = runner.provider.start(header, runner.provider.Prepared { request: request.clone() })?
+  p.call = ""
+  p.args = ""
+  p.name = ""
+  p.pending = ""
   while events.next_elem()? is .Some(event) {
     runner.feed(mut stream, std.text.from_utf8_slice(event.raw()?)?)?
-    forward(mut p, mut history, runner.drain(mut stream))?
+    observe_batch(mut p, mut session, mut stream)?
   }
-  runner.hold(mut stream, request_id())?
-  forward(mut p, mut history, runner.drain(mut stream))?
-  if p.pending != request_id() { fail Invalid {} }
+  let coordinator: Option<u64> = .None
+  let result = if p.call.is_empty() {
+    runner.provider.complete(mut stream, .Eof, .None, mut session.policy)?
+  } else {
+    if n >= 3 { fail Invalid {} }
+    let id = std.json.Cursor.new(ids_json()).field(p.call)?.as_str()?
+    runner.hold(mut stream, id)?
+    observe_batch(mut p, mut session, mut stream)?
+    if p.pending != id { fail Invalid {} }
+    respond_to_tool(mut reader, p, mut stream, mut session.policy, n, mut value, mut coordinator)?
+  }
+  runner.outer.acceptSettled(mut session, runner.outer.Tape { input: header }, move result, coordinator)?
+  deliver(mut p, session)?
+}
 
-  let answer = wait_for_reply(mut reader, p)?
-  let result = if answer is .Cancel {
-    let fiber = std.json.Cursor.new(header).field("fiberId")?.as_u64()?
-    runner.cancel(mut stream, fiber, mut policy)?
-  } else {
-    let key = quote(p.pending)
-    let option = if answer is .Once { "once" } else { "reject" }
-    let allowed = runner.reply(mut stream, "{\"requestID\":$key,\"reply\":\"$option\"}")?
-    if allowed != (answer is .Once) { fail Invalid {} }
-    let exit = if allowed { read_fixture()? } else { "{}" }
-    runner.finish(mut stream, exit, mut policy)?
-  }
-  forward(mut p, mut history, move result.events)?
-  let trace = runner.Attempt { events: move history, outcome: result.outcome.clone(), failure: result.failure.clone() }
-  std.sys.Stdio.write_err_bytes(runner.jsonl(trace))?
-  let reason = if trace.failure != "" {
-    let reasons = std.json.Cursor.new(trace.failure).field("reasons")?
-    let .Some(cause) = reasons.next_elem()? else { fail Invalid {} }
-    if cause.field("_tag")?.as_str()? != "Interrupt" { fail Invalid {} }
-    "cancelled"
-  } else {
-    if std.json.Cursor.new(trace.outcome).field("_tag")?.as_str()? != "Completed" { fail Invalid {} }
+fn run_session(mut reader: Reader, mut p: Projection, id: u64, prompt: str)
+    needs { std.sys.Stdio, std.sys.Process }
+    fails { std.sys.IoError, std.Malformed, Invalid, std.json.Bad, runner.Unsupported, runner.outer.InvalidRecording } {
+  let session = runner.outer.admit(p.session, "msg_turn_1", prompt, "1970-01-01T00:00:00.000Z", delta_json())?
+  let value = "export default 1\n"
+  deliver(mut p, session)?
+  while session.exit.is_empty() { consume(mut reader, mut p, mut session, mut value)? }
+  let raw = session.exit
+  std.sys.Stdio.write_err_bytes("{\"exit\":$raw}\n")?
+  let exit = std.json.Cursor.new(raw)
+  let reason = if exit.field("_tag")?.as_str()? == "Success" {
     "end_turn"
+  } else {
+    let reasons = exit.field("cause")?.field("reasons")?
+    if reasons.index(0)?.field("_tag")?.as_str()? != "Interrupt" { fail Invalid {} }
+    "cancelled"
   }
   let counts = p.usage
   respond(id, "{\"stopReason\":\"$reason\"$counts,\"_meta\":{}}")?
+}
+priv fn busLine(event: runner.Publication) -> str {
+  let kind = event.kind
+  let definition = "{\"type\":\"$kind\",\"durability\":"
+  if kind == "session.usage.updated" || kind == "session.text.delta" ||
+      kind == "session.reasoning.delta" || kind.starts_with("permission.") {
+    definition.push("\"ephemeral\"}")
+  } else {
+    let second = kind == "session.instructions.updated" || kind == "session.tool.success" || kind == "session.tool.failed"
+    let version: u64 = if second { 2 } else { 1 }
+    definition.push("\"durable\",\"durable\":{\"aggregate\":\"sessionID\",\"version\":$version}}")
+  }
+  "{\"publish\":[$definition,${event.data}]}\n"
 }

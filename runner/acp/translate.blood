@@ -1,11 +1,14 @@
 // OpenCode packages/cli/src/acp/{translate,permission,tool}.ts, MIT.
-// See ../LICENSE.opencode. Only the read fixture is qualified here.
+// See ../LICENSE.opencode. Limited to the direct tools in turn.ts.
 namespace runner.acp
 
 struct Projection {
   session: str
   cwd: str
+  sent: u64 = 0
   call: str = ""
+  name: str = ""
+  args: str = ""
   pending: str = ""
   usage: str = ""
 }
@@ -25,25 +28,54 @@ fn usage(tokens: std.json.Cursor) -> str fails { std.json.Bad } {
   ",\"usage\":$value}"
 }
 
-fn permission(p: Projection, fields: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
-  let options = r#"[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]"#
+fn locations(p: Projection) -> str {
+  let cwd = p.cwd
+  let path = if p.name == "bash" {
+    quote(cwd)
+  } else if p.args == "" {
+    return r#""locations":[]"#
+  } else { quote("$cwd/value.js") }
+  "\"locations\":[{\"path\":$path}]"
+}
+
+fn tool_fields(p: Projection) -> str {
+  let loc = locations(p)
+  if p.name == "bash" {
+    let cwd = quote(p.cwd)
+    let command = if p.args == "" { "" } else { "\"command\":\"bun test.js\"," }
+    return "$loc,\"rawInput\":{$command\"cwd\":$cwd}"
+  }
+  let args = if p.args.is_empty() { "{}" } else { p.args.clone() }
+  "$loc,\"rawInput\":$args"
+}
+
+fn pending_call(p: Projection, asking: bool) -> str {
   let call = quote(p.call)
-  let tool = "{\"toolCallId\":$call,\"name\":\"read\",\"title\":\"value.js\",\"kind\":\"read\",\"status\":\"pending\",$fields}"
+  let name = quote(p.name)
+  let kind = if p.name == "bash" { "execute" } else { p.name.clone() }
+  let title = if !asking { name.clone() } else if p.name == "bash" {
+    quote("bun test.js")
+  } else { quote("value.js") }
+  let fields = tool_fields(p)
+  "\"toolCallId\":$call,\"name\":$name,\"title\":$title,\"kind\":\"$kind\",\"status\":\"pending\",$fields"
+}
+
+fn permission(p: Projection) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  let options = r#"[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]"#
+  let tool = pending_call(p, true)
   let session = quote(p.session)
-  let params = "{\"sessionId\":$session,\"toolCall\":$tool,\"options\":$options}"
+  let params = "{\"sessionId\":$session,\"toolCall\":{$tool},\"options\":$options}"
   let id = quote(p.pending)
   send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/request_permission\",\"params\":$params}")?
 }
 
 fn project(mut p: Projection, event: runner.Publication) needs { std.sys.Stdio }
-    fails { std.sys.IoError, std.json.Bad, Invalid } {
+    fails { std.sys.IoError, std.json.Bad, Invalid, std.Malformed } {
   let data = std.json.Cursor.new(event.data)
   if data.field("sessionID")?.as_str()? != p.session { fail Invalid {} }
   let call = quote(p.call)
-  let cwd = p.cwd
-  let path = quote("$cwd/value.js")
-  let locations = "\"locations\":[{\"path\":$path}]"
-  let fields = "$locations,\"rawInput\":{\"filePath\":\"value.js\"}"
+  let kind = if p.name == "bash" { "execute" } else { p.name.clone() }
+  let title = if p.name == "bash" { "bun test.js" } else { p.name.clone() }
   let prefix = "\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":$call"
   match event.kind {
     "session.text.delta" => {
@@ -52,35 +84,44 @@ fn project(mut p: Projection, event: runner.Publication) needs { std.sys.Stdio }
       update(p.session, "\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":$message,\"content\":{\"type\":\"text\",\"text\":$text}")?
     }
     "session.tool.input.started" => {
-      if data.field("name")?.as_str()? != "read" || p.call != "" { fail Invalid {} }
+      if p.call != "" { fail Invalid {} }
       p.call = data.field("id")?.as_str()?
-      let id = quote(p.call)
-      update(p.session, "\"sessionUpdate\":\"tool_call\",\"toolCallId\":$id,\"name\":\"read\",\"title\":\"read\",\"kind\":\"read\",\"status\":\"pending\",\"locations\":[],\"rawInput\":{}")?
+      p.name = data.field("name")?.as_str()?
+      if p.name != "read" && p.name != "edit" && p.name != "bash" { fail Invalid {} }
+      let pending = pending_call(p, false)
+      update(p.session, "\"sessionUpdate\":\"tool_call\",$pending")?
     }
     "session.tool.called" => {
-      if data.field("id")?.as_str()? != p.call || data.field("input")?.field("filePath")?.as_str()? != "value.js" { fail Invalid {} }
-      update(p.session, "$prefix,\"status\":\"in_progress\",\"kind\":\"read\",\"title\":\"read\",$fields")?
+      if data.field("id")?.as_str()? != p.call { fail Invalid {} }
+      let input = data.field("input")?
+      if p.name == "bash" {
+        if input.field("command")?.as_str()? != "bun test.js" { fail Invalid {} }
+      } else if input.field("filePath")?.as_str()? != "value.js" { fail Invalid {} }
+      p.args = std.text.from_utf8_slice(input.raw()?)?
+      let fields = tool_fields(p)
+      update(p.session, "$prefix,\"status\":\"in_progress\",\"kind\":\"$kind\",\"title\":\"$title\",$fields")?
     }
     "permission.asked" => {
-      if data.field("source")?.field("id")?.as_str()? != p.call || data.field("action")?.as_str()? != "read" || p.pending != "" { fail Invalid {} }
+      if data.field("source")?.field("id")?.as_str()? != p.call || data.field("action")?.as_str()? != p.name || p.pending != "" { fail Invalid {} }
       p.pending = data.field("id")?.as_str()?
-      permission(p, fields)?
+      permission(p)?
     }
     "session.tool.success" => {
       let items = data.field("content")?
       let .Some(item) = items.next_elem()? else { fail Invalid {} }
       let text = quote(item.field("text")?.as_str()?)
+      let meta = std.text.from_utf8_slice(data.field("metadata")?.raw()?)?
+      let loc = locations(p)
       let content = "[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":$text}}]"
-      update(p.session, "$prefix,\"status\":\"completed\",$locations,\"content\":$content,\"rawOutput\":{}")?
+      update(p.session, "$prefix,\"status\":\"completed\",$loc,\"content\":$content,\"rawOutput\":{\"metadata\":$meta}")?
     }
     "session.tool.failed" => {
       let error = quote(data.field("error")?.field("message")?.as_str()?)
+      let fields = tool_fields(p)
       let content = "[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":$error}}]"
-      update(p.session, "$prefix,\"status\":\"failed\",\"kind\":\"read\",\"title\":\"read\",$fields,\"content\":$content,\"rawOutput\":{\"metadata\":{},\"error\":$error}")?
+      update(p.session, "$prefix,\"status\":\"failed\",\"kind\":\"$kind\",\"title\":\"$title\",$fields,\"content\":$content,\"rawOutput\":{\"metadata\":{},\"error\":$error}")?
     }
-    "session.step.ended" | "session.step.failed" => {
-      if data.opt_field("tokens")? is .Some(tokens) { p.usage = usage(tokens)? }
-    }
+    "session.usage.updated" => { p.usage = usage(data.field("tokens")?)? }
     _ => {}
   }
 }
