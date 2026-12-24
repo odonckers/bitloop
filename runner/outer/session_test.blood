@@ -19,10 +19,10 @@ test "admission precedes the first request and a second request waits for settle
 }
 
 test "rejection terminates after one request and preserves both interrupt sources" {
-  let session = admit("s", "u", "ping", "1970-01-01T00:00:00.000Z", "{}")?
-  let context = r#"{"model":{},"system":[],"tools":[],"maxTokens":32000,"http":{},"affinity":"s"}"#
+  let session = admit("ses_test", "u", "ping", "1970-01-01T00:00:00.000Z", "{}")?
+  let context = r#"{"model":{},"system":[],"tools":[],"maxTokens":32000,"http":{},"affinity":"ses_test"}"#
   nextRequest(mut session, context)?
-  let denied = r#"{"sessionID":"s","assistantMessageID":"a","agent":"build","clock":0,"fiberId":17,"model":{"id":"f","providerID":"test"},"cost":[],"events":[{"type":"tool-call","id":"t","name":"read","input":{"filePath":"f"}},{"type":"finish","reason":"tool-calls"}],"decision":{"id":"p","reply":"reject"}}"#
+  let denied = r#"{"sessionID":"ses_test","assistantMessageID":"msg_test","agent":"build","clock":0,"fiberId":17,"model":{"id":"f","providerID":"test"},"cost":[],"events":[{"type":"tool-call","id":"t","name":"read","input":{"filePath":"f"}},{"type":"finish","reason":"tool-calls"}],"decision":{"id":"per_test","reply":"reject"}}"#
   acceptAttempt(mut session, Tape { input: denied }, Option.Some(29))?
   assert session.exit == r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Interrupt","fiberId":17},{"_tag":"Interrupt","fiberId":29}]}}"#
   assert session.replay.decisions.len() == 1

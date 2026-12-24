@@ -164,3 +164,32 @@ or recovery during this session path. The general recorded drain remains
 available separately. Roll back the session commit before the original slice.
 Run the reproduction above with the current outer directory. The parent
 package and outer tests together have 40 tests before generated comparisons.
+
+### Whole-session comparison
+
+With the same installed reference and pins as above, run from the disposable
+lab directory.
+
+```sh
+python3 -B "$root/runner/outer/session_compare.py" reference
+```
+
+The native driver reads one line of test setup. It emits each complete request
+before reading the corresponding recorded stream, decision and tool outcome.
+The comparison checks the entire byte sequence, including final LF, against
+both original captures at `5b75f284d622fc70b12a3e6889317ff896b01575`.
+Approved has four requests, 62 lines and 41,567 bytes. Rejected has one
+request, 20 lines and 10,878 bytes. The comparison reads the expected file
+only after the process terminates. The executable is test-only.
+
+A separate TestLLM run uses a different prompt and observes the initial
+instruction delta, the six non-history fields of the first prepared request
+and the Effect owner and cancelling fiber IDs. The probe forwards the
+original interrupt unchanged. These are external inputs. No messages or
+exit values from the probe feed Blood. Fixture IDs, time, tool metadata
+and model ref follow the pinned turn.ts and parent comparator. This checks
+the session boundary with supplied prepared settings and local effects.
+It does not qualify independent prompt generation, provider transport,
+coordinator scheduling, live permissions or tool execution. The harness
+uses the installed parent package when available and the pinned parent
+in a standalone checkout. Revert the comparison commit to remove the driver.

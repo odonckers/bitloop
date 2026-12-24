@@ -1,0 +1,58 @@
+namespace runner.outer
+
+// Test driver. The parent sends exactly one line at each request boundary.
+priv fn receive() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, InvalidRecording } {
+  let bytes = std.bytes.Bytes.new()
+  while bytes.len() < 4194304 {
+    if std.sys.Stdio.read_in(mut bytes)? == 0 { break }
+    if bytes.view_of()[bytes.len() - 1] == 10 { return bytes.into_str()? }
+  }
+  fail InvalidRecording { reason: "missing session input" }
+}
+
+priv fn busLine(event: runner.Publication) -> str {
+  let kind = event.kind
+  let definition = "{\"type\":\"$kind\",\"durability\":"
+  if kind == "session.usage.updated" || kind == "session.text.delta" || kind.starts_with("permission.") {
+    definition.push("\"ephemeral\"}")
+  } else {
+    let second = kind == "session.instructions.updated" || kind == "session.tool.success" || kind == "session.tool.failed"
+    let version: u64 = if second { 2 } else { 1 }
+    definition.push("\"durable\",\"durable\":{\"aggregate\":\"sessionID\",\"version\":$version}}")
+  }
+  "{\"publish\":[$definition,${event.data}]}\n"
+}
+
+priv fn deliver() needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, runner.Unsupported, InvalidRecording } {
+  let line = receive()?
+  let initial = std.json.Cursor.new(line)
+  let context = jsonField(initial, "context")?
+  let session = admit("ses_runner_test", "msg_turn_1", initial.field("text")?.as_str()?,
+    "1970-01-01T00:00:00.000Z", jsonField(initial, "delta")?)?
+  let sent: u64 = 0
+  while true {
+    while sent < session.replay.events.len() {
+      std.sys.Stdio.write_out(busLine(session.replay.events[sent]))?
+      sent += 1
+    }
+    if !session.exit.is_empty() {
+      std.sys.Stdio.write_out("{\"exit\":${session.exit}}\n")?
+      break
+    }
+    let request = nextRequest(mut session, context)?
+    std.sys.Stdio.write_out("{\"request\":$request}\n")?
+    let response = receive()?
+    let record = std.json.Cursor.new(response)
+    let tape = Tape { input: jsonField(record, "tape")? }
+    acceptAttempt(mut session, tape, record.opt_u64("interruptor")?)?
+  }
+}
+
+pub fn main() needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, runner.Unsupported } {
+  try { deliver()? } catch {
+    InvalidRecording { reason } => fail runner.Unsupported { reason: reason.clone() },
+    _ => ?
+  }
+}
