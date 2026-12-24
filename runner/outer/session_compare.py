@@ -12,9 +12,8 @@ from compare import FORK, HERE, TURNS, output
 RUNNER = "5a0bc47a94d505488716623694fca4e3c7c7ef72"
 
 
-def probe(oracle, source, target):
+def instrument(test):
     # Separate prompt. Observe static settings only, never history, result or exit.
-    test = oracle / "turn.ts"
     original = test.read_text()
     code = original.replace('const input = tapes[0].messages[0].content[0].text',
                             'const input = "Independent context and interrupt probe"')
@@ -38,7 +37,46 @@ const emit = (row) => {
 }
 """).replace(r'rows.join("\n") + "\n"', 'JSON.stringify(obs)')
     test.write_text(code)
+
+
+def probe(oracle, source, target):
+    instrument(oracle / "turn.ts")
     subprocess.run(["bash", oracle / "capture.sh", source, target], check=True)
+
+
+def read_then_deny(oracle, source, work):
+    """Run the same session scenario with a successful tool before the rejection."""
+    mixed = work / "mixed"
+    mixed.mkdir()
+    for name in ("read", "denied"):
+        shutil.copytree(oracle / name, mixed / name)
+    for name in ("permissions.mjs", "fixture.py"):
+        shutil.copy(oracle / name, mixed)
+    turn = (oracle / "turn.ts").read_text()
+    original = 'const names = FLOW === "approved" ? ["read", "edit", "test", "stop"] : ["denied"]'
+    assert original in turn
+    turn = turn.replace(original, 'const names = ["read", "denied"]')
+    (mixed / "turn.ts").write_text(turn)
+    for label in ("expected", "observed"):
+        root = mixed / label
+        core = root / "packages/core"
+        core.mkdir(parents=True)
+        repo = root / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        (repo / "value.js").write_text("export default 1\n")
+        for name in ("read", "denied"):
+            shutil.copytree(mixed / name, root / name)
+        shutil.copy(mixed / "permissions.mjs", core)
+        if label == "observed":
+            instrument(mixed / "turn.ts")
+        subprocess.run([sys.executable, mixed / "fixture.py", root], cwd=source / "packages/core", check=True)
+        env = dict(PATH=os.environ["PATH"], HOME=str(root), TMPDIR=str(root), OUT=str(root),
+                   REPO=str(repo), FLOW="rejected")
+        subprocess.run(["bun", "test", "--timeout", "30000", core / "test/turn.test.ts"],
+                       env=env, cwd=source / "packages/core", check=True)
+        assert (repo / "value.js").read_text() == "export default 1\n"
+    return mixed / "expected", mixed / "observed"
 
 
 def send(proc, data):
@@ -68,7 +106,7 @@ def drive(binary, oracle, observations, flow, names):
                 if "toolResult" in tape:
                     tape["toolResult"]["metadata"] = {"truncated": False}
                 data = {"tape": tape}
-                if flow == "rejected":
+                if tape.get("decision", {}).get("reply") == "reject":
                     tape["fiberId"] = settings["owner"]
                     data["interruptor"] = settings["interruptor"]
                 send(proc, data)
@@ -82,7 +120,7 @@ def drive(binary, oracle, observations, flow, names):
     if actual != expected:
         pos = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b), min(len(actual), len(expected)))
         raise ValueError(f"{flow} byte {pos}: {actual[pos:pos+100]!r} != {expected[pos:pos+100]!r}")
-    print(f"{flow} matched {count} requests, {len(actual.splitlines())} lines, {len(actual)} bytes")
+    print(f"{flow} {names} matched {count} requests, {len(actual.splitlines())} lines, {len(actual)} bytes")
 
 
 def export(work, commit, path):
@@ -102,6 +140,7 @@ if __name__ == "__main__":
         export(work, TURNS, "compatibility/opencode")
         oracle = work / "compatibility/opencode"
         assert (source / "LICENSE").read_bytes() == (oracle / "LICENSE.opencode").read_bytes()
+        expected, observed = read_then_deny(oracle, source, work)
         probe(oracle, source, work / "observations")
         package = work / "runner"
         for file in HERE.parent.rglob("*.blood"):
@@ -115,3 +154,4 @@ if __name__ == "__main__":
         subprocess.run(["blood", "build", "runner.outer.main", "-o", binary], check=True, cwd=package)
         drive(binary, oracle, work / "observations", "approved", ["read", "edit", "test", "stop"])
         drive(binary, oracle, work / "observations", "rejected", ["denied"])
+        drive(binary, expected, observed, "rejected", ["read", "denied"])
