@@ -32,12 +32,20 @@ R=$PWD
 
 The oracle invokes SessionStep and SessionRunnerRetry with scripted streams and a fixed clock. It compares complete JSONL byte strings. Updates require confirming the fork and upstream revisions, reviewing source and notice changes, and recapturing and rerunning the differential cases before changing the pins.
 
+## Incremental consumer
+
+Call `runner.begin(header)` with the same metadata without events, decisions, tool results or provider exit fields. For each complete StreamEvent JSON string call `runner.feed(mut stream, event)`. Call `runner.drain(mut stream)` whenever publications can be delivered. The returned Vec owns those publications. Read through EOF even after finish. The host must stop reading and dispose of the stream on malformed input.
+
+At EOF call `runner.finish(mut stream, exit, mut policy)`. Exit is compact JSON with {} for success or streamFailure containing the raw AI.Error. Interruption takes streamInterrupted true and fiberId, plus snapshotReady before the first publication. `runner.cancel(mut stream, fiber_id, mut policy)` is shorthand when snapshot readiness is already known. The terminal Attempt contains only undrained publications and the outcome or failure.
+
+For one deferred local tool, call `runner.hold(mut stream, request_id)` at EOF and drain through permission.asked. Suspend until botd responds. Forward a trusted compact `{"requestID":"per_edit","reply":"once"}` or reject through `runner.reply(mut stream, answer)`. Only true resumes a successful assertion. The host checks authority and supplies toolResult to finish, or supplies fiberId on a false reply. Cancellation retires the assertion without authorizing a tool. These functions own no transport or execution capability. The replay-only path accepts recorded tool outcomes independently for upstream fixtures with a direct callback.
+
 ## Scope
 
 `runner.attempt(input: str)` returns an `Attempt` with ordered `Publication` entries (`kind` and compact JSON `data`) and exactly one nonempty JSON string, `outcome` or `failure`. It fails with `std.json.Bad` or `runner.Unsupported` on invalid or unsupported input. Use validated, unique-key tapes. Input supplies session and assistant IDs, agent, model reference, clock, optional interrupt fiber ID, costs, last-step status, ordered provider events and the recorded decision and tool result where applicable. Messages are opaque. No prompt dispatch, provider calls, grants, tool execution, ACP or Wire code runs here.
 
 - `publisher.blood` and `tools.blood` fold fragments, tool state and terminal events. The clock stays fixed and the leading delta precedes a trailing batch.
-- `metadata.blood` selects the native object using `metadataKey` (defaulting to the fixture model providerID) and merges fragment fields in insertion order. Excerpts count UTF-16 units. A cutoff inside a surrogate pair is unsupported. For interruption before the first event, record `snapshotReady: true` if the snapshot fiber has completed. The immediate interrupt fixture defaults to pending.
+- `metadata.blood` selects the native object using `metadataKey` (resolved model API metadata key, falling back to its model provider) and merges fragment fields in insertion order. Excerpts count UTF-16 units. A cutoff inside a surrogate pair is unsupported. For interruption before the first event, supply `snapshotReady` from the snapshot fiber poll at the interrupt. A missing observation or missing key for native data fails explicitly.
 - [Outer drain](outer/README.md) replays local session transitions. Its tests check the lifetime of retry state across steps.
 - `step.blood` settles the provider stream before the local result, as the reference's deferred executor requires. It selects the upstream outcome or failure. [Usage](usage.md) supplies the recorded cost and token counts.
 - `adapter.blood` serializes the same definition fields and data as the capture. It passes one recorded local call through [Permission](permission/README.md) under the fixture's ask rule. A declined assertion goes through [Prepared.executeTool](request/README.md). Other profiles and feedback fail closed at this boundary. The outer caller owns request preparation via `runner.request.prepare(kind, input)`. The host owns the decision. The input supplies the interrupting fiber ID.

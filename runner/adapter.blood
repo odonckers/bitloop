@@ -2,11 +2,8 @@ namespace runner
 
 // The reference suspends prepared.executeTool until Step.Streamed.
 // A recorded Permission.reply is input. This adapter grants no authority.
-priv fn interaction(mut s: Step, i: u64, tape: std.json.Cursor) -> bool fails { std.json.Bad, Unsupported } {
-    let decision = tape.field("decision")?
-    let reply = decision.field("reply")?.as_str()?
-    if reply != "reject" && reply != "once" { fail Unsupported { reason: "permission reply" } }
-    let request = quote(decision.field("id")?.as_str()?)
+priv fn ask_tool(mut s: Step, i: u64, id: str, mut service: runner.permission.Service) fails { std.json.Bad, Unsupported } {
+    let request = quote(id)
     let session = quote(s.session_id)
     let call = quote(s.tools[i].id)
     let action = quote(s.tools[i].name)
@@ -16,17 +13,12 @@ priv fn interaction(mut s: Step, i: u64, tape: std.json.Cursor) -> bool fails { 
     let source = "{\"type\":\"tool\",\"messageID\":$message,\"id\":$call}"
     let input = "{\"id\":$request,\"sessionID\":$session,\"agent\":${quote(s.agent)},\"action\":$action,\"resources\":[$resource],\"source\":$source}"
     let rules = r#"[{"action":"*","resource":"*","effect":"ask"}]"#
-    let service = runner.permission.Service.new()
     let pending = service.assert_permission(input, rules) ?? { fail Unsupported { reason: "permission profile" } }
     if pending.is_some() { fail Unsupported { reason: "expected suspended assertion" } }
-    let expected = "{\"id\":$request,\"reply\":${quote(reply)}}"
-    if compact(decision)? != expected { fail Unsupported { reason: "permission decision fields" } }
-    let answer = "{\"requestID\":$request,\"reply\":${quote(reply)}}"
-    let exit = service.reply(answer) ?? { fail Unsupported { reason: "permission answer" } }
-    let success = r#"{"_id":"Exit","_tag":"Success"}"#
-    if exit != success || service.settled.len() != 1 || quote(service.settled[0].id) != request {
-        fail Unsupported { reason: "unresolved permission" }
-    }
+    forward(mut s, mut service)?
+}
+
+priv fn forward(mut s: Step, mut service: runner.permission.Service) fails { std.json.Bad, Unsupported } {
     for event in service.events {
         let pair = std.json.Cursor.new(event).field("publish")?
         let .Some(def) = pair.next_elem()? else { fail Unsupported { reason: "missing definition" } }
@@ -34,11 +26,40 @@ priv fn interaction(mut s: Step, i: u64, tape: std.json.Cursor) -> bool fails { 
         let .Some(data) = pair.next_elem()? else { fail Unsupported { reason: "missing data" } }
         s.events.push(Publication { kind, data: compact(data)? })
     }
+    service.events.clear()
+}
+
+priv fn resolve(mut s: Step, mut service: runner.permission.Service, id: str, answer: str) -> bool fails { std.json.Bad, Unsupported } {
+    let doc = std.json.Cursor.new(answer)
+    let reply = doc.field("reply")?.as_str()?
+    if reply != "reject" && reply != "once" { fail Unsupported { reason: "permission reply" } }
+    let request = quote(id)
+    if doc.field("requestID")?.as_str()? != id { fail Unsupported { reason: "unmatched request" } }
+    let exit = service.reply(answer) ?? { fail Unsupported { reason: "permission answer" } }
+    let success = r#"{"_id":"Exit","_tag":"Success"}"#
+    if exit != success || service.settled.len() != 1 || quote(service.settled[0].id) != request {
+        fail Unsupported { reason: "unresolved permission" }
+    }
+    forward(mut s, mut service)?
     let settled = service.settled[0].exit
     if settled == success { return false }
     let filtered = runner.request.executeTool(settled) ?? { fail Unsupported { reason: "tool interaction" } }
     if filtered == r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Fail","error":{"_tag":"Permission.DeclinedError"}}]}}"# { return true }
     fail Unsupported { reason: "unqualified assertion exit" }
+}
+
+priv fn interaction(mut s: Step, i: u64, tape: std.json.Cursor) -> bool fails { std.json.Bad, Unsupported } {
+    let decision = tape.field("decision")?
+    let reply = decision.field("reply")?.as_str()?
+    if reply != "reject" && reply != "once" { fail Unsupported { reason: "permission reply" } }
+    let request = quote(decision.field("id")?.as_str()?)
+    let service = runner.permission.Service.new()
+    let id = decision.field("id")?.as_str()?
+    ask_tool(mut s, i, id, mut service)?
+    let expected = "{\"id\":$request,\"reply\":${quote(reply)}}"
+    if compact(decision)? != expected { fail Unsupported { reason: "permission decision fields" } }
+    let answer = "{\"requestID\":$request,\"reply\":${quote(reply)}}"
+    resolve(mut s, mut service, id, answer)?
 }
 
 priv fn definition(kind: str) -> str {

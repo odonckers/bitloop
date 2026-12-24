@@ -116,7 +116,7 @@ for (const [name, test] of Object.entries(cases)) {
   ))
   rows.push(JSON.stringify(Exit.isSuccess(exit) ? { outcome: exit.value } : { failure: exit.cause }))
   const input = JSON.stringify({
-    sessionID, assistantMessageID, agent, model: model.ref, clock: 0, cost: [], fiberId,
+    sessionID, assistantMessageID, agent, model: model.ref, metadataKey:model.model.api.metadataKey ?? model.model.provider, clock: 0, cost: [], fiberId,
     events, streamFailure, streamInterrupted, snapshotReady:test.snapshotReady, recoverContinuation: true, recoverOverflow,
     retryPolicy, endsTurnTool, toolResult,
   })

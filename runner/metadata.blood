@@ -11,8 +11,9 @@ priv fn visible_text(text: str) -> bool {
     false
 }
 
-priv fn native_data(s: Step, event: std.json.Cursor) -> str fails { std.json.Bad } {
+priv fn native_data(s: Step, event: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
     let .Some(meta) = event.opt_field("native")? else { return "" }
+    if s.metadata_key == "" { fail Unsupported { reason: "missing resolved metadataKey" } }
     optional(meta, s.metadata_key, "")?
 }
 

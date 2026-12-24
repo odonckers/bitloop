@@ -8,29 +8,42 @@ pub fn attempt(input: str) -> Attempt fails { std.json.Bad, Unsupported } {
 }
 
 pub fn attempt_with_policy(input: str, mut policy: runner.retry.Policy) -> Attempt fails { std.json.Bad, Unsupported } {
-    let doc = std.json.Cursor.new(input)
-    doc.skip_value()?
-    if !doc.at_end() { fail Unsupported { reason: "more than one attempt" } }
+    let s = initial(input)?
     let tape = std.json.Cursor.new(input)
-    let s = Step {
-        session_id: tape.field("sessionID")?.as_str()?
-        assistant_id: tape.field("assistantMessageID")?.as_str()?
-        agent: tape.field("agent")?.as_str()?
-        model: compact(tape.field("model")?)?
-        metadata_key: tape.str_or("metadataKey", tape.field("model")?.str_or("providerID", "")?)?
-        started: tape.field("clock")?.as_u64()?
-    }
     let stream = tape.field("events")?
     while stream.next_elem()? is .Some(event) {
         publish(mut s, event)?
         if s.defect != "" { break }
     }
-    if !s.step_started && tape.bool_or("streamInterrupted", false)? && !tape.bool_or("snapshotReady", false)? {
+    settle(mut s, tape, Phase.Replay, mut policy)?
+}
+
+priv fn initial(input: str) -> Step fails { std.json.Bad, Unsupported } {
+    let doc = std.json.Cursor.new(input)
+    doc.skip_value()?
+    if !doc.at_end() { fail Unsupported { reason: "more than one attempt" } }
+    let tape = std.json.Cursor.new(input)
+    Step {
+        session_id: tape.field("sessionID")?.as_str()?
+        assistant_id: tape.field("assistantMessageID")?.as_str()?
+        agent: tape.field("agent")?.as_str()?
+        model: compact(tape.field("model")?)?
+        metadata_key: tape.str_or("metadataKey", "")?
+        started: tape.field("clock")?.as_u64()?
+    }
+}
+
+priv fn streamed(mut s: Step) fails { Unsupported } {
+    flush(mut s)?
+    if s.step_started { emit(mut s, "step.streamed", "") }
+}
+
+priv fn settle(mut s: Step, tape: std.json.Cursor, phase: Phase, mut policy: runner.retry.Policy) -> Attempt fails { std.json.Bad, Unsupported } {
+    if !s.step_started && tape.bool_or("streamInterrupted", false)? && !tape.field("snapshotReady")?.as_bool()? {
         let fiber = tape.field("fiberId")?.as_u64()?
         return Attempt { events: [], failure: "{\"_id\":\"Cause\",\"reasons\":[{\"_tag\":\"Interrupt\",\"fiberId\":$fiber}]}" }
     }
-    flush(mut s)?
-    if s.step_started { emit(mut s, "step.streamed", "") }
+    if phase is .Replay || phase is .Reading { streamed(mut s)? }
 
     let interrupted = tape.bool_or("streamInterrupted", false)?
     let last = tape.bool_or("lastStep", false)?
@@ -49,10 +62,11 @@ pub fn attempt_with_policy(input: str, mut policy: runner.retry.Policy) -> Attem
         local = true
         if interrupted {
             fail_tool(mut s, i, session_error("aborted", "Tool execution interrupted"))
-        } else if tape.opt_field("decision")?.is_some() && interaction(mut s, i, tape)? {
+        } else if phase is .Declined || (phase is .Replay && tape.opt_field("decision")?.is_some() && interaction(mut s, i, tape)?) {
             declined = true
             fail_tool(mut s, i, session_error("aborted", "The user declined this tool call"))
         } else {
+            if !(phase is .Replay || phase is .Allowed) { fail Unsupported { reason: "local call awaiting permission" } }
             let result = tape.field("toolResult")?
             let content = compact(result.field("content")?)?
             if content == "[]" { fail Unsupported { reason: "empty tool result" } }
@@ -63,10 +77,10 @@ pub fn attempt_with_policy(input: str, mut policy: runner.retry.Policy) -> Attem
     }
 
     let provider = failure_state(s, tape, mut policy)?
-    if provider.recovery != "" { return Attempt { events: move s.events, outcome: provider.recovery.clone() } }
+    if provider.recovery != "" { return Attempt { events: std.mem.take(mut s.events), outcome: provider.recovery.clone() } }
     if provider.retry != "" && !s.output_started {
         start_assistant(mut s)
-        return Attempt { events: move s.events, outcome: retry_outcome(provider, false) }
+        return Attempt { events: std.mem.take(mut s.events), outcome: retry_outcome(provider, false) }
     }
     if provider.error != "" { fail_assistant(mut s, provider.error)? }
     // Step settles the assistant before handing the exit back to the caller.
@@ -81,26 +95,26 @@ pub fn attempt_with_policy(input: str, mut policy: runner.retry.Policy) -> Attem
     settle_inputs(mut s)?
     publish_terminal(mut s, tape)?
     if provider.retry != "" && !declined && !interrupted {
-        return Attempt { events: move s.events, outcome: retry_outcome(provider, true) }
+        return Attempt { events: std.mem.take(mut s.events), outcome: retry_outcome(provider, true) }
     }
     if provider.cause != "" {
         let failure = "{\"_id\":\"Cause\",\"reasons\":[{\"_tag\":\"Fail\",\"error\":${provider.cause}}]}"
-        return Attempt { events: move s.events, failure }
+        return Attempt { events: std.mem.take(mut s.events), failure }
     }
     if declined || interrupted {
         let fiber = tape.field("fiberId")?.as_u64()?
         let failure = "{\"_id\":\"Cause\",\"reasons\":[{\"_tag\":\"Interrupt\",\"fiberId\":$fiber}]}"
-        return Attempt { events: move s.events, failure }
+        return Attempt { events: std.mem.take(mut s.events), failure }
     }
     if s.defect != "" {
-        return Attempt { events: move s.events, failure: r#"{"_id":"Cause","reasons":[{"_tag":"Die","defect":{}}]}"# }
+        return Attempt { events: std.mem.take(mut s.events), failure: r#"{"_id":"Cause","reasons":[{"_tag":"Die","defect":{}}]}"# }
     }
     if s.failure != "" {
         let failure = "{\"_id\":\"Cause\",\"reasons\":[{\"_tag\":\"Fail\",\"error\":{\"_tag\":\"Session.StepFailedError\",\"error\":${s.failure}}}]}"
-        return Attempt { events: move s.events, failure }
+        return Attempt { events: std.mem.take(mut s.events), failure }
     }
     let outcome = completion(s, ends_turn, last)
-    Attempt { events: move s.events, outcome }
+    Attempt { events: std.mem.take(mut s.events), outcome }
 }
 
 priv fn settle_inputs(mut s: Step) fails { Unsupported } {
