@@ -104,6 +104,7 @@ const run = Effect.gen(function* () {
   const permission = yield* Permission.Service
   const step = yield* SessionStep.make
   yield* llm.push(events)
+  const fiberId = yield* Effect.fiberId
   const exit = yield* step.attempt({
     sessionID, assistantMessageID, agent, model, lastStep,
     isLocationClosed: () => false,
@@ -132,7 +133,7 @@ const run = Effect.gen(function* () {
   emit(Exit.isSuccess(exit) ? { outcome: exit.value } : { failure: exit.cause })
   const requests = yield* llm.requests()
   assert.equal(requests.length, 1)
-  const tape = { sessionID, assistantMessageID, agent, clock, model: model.ref, cost: model.cost,
+  const tape = { sessionID, assistantMessageID, agent, clock, fiberId, model: model.ref, cost: model.cost,
     lastStep, messages: requests[0].messages, events, decision, toolResult }
   writeFileSync(OUT + "/input.json", JSON.stringify(tape, null, 2) + "\n")
   writeFileSync(OUT + "/trace.jsonl", rows.join("\n") + "\n")

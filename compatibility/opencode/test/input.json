@@ -3,6 +3,7 @@
   "assistantMessageID": "msg_test",
   "agent": "build",
   "clock": 1700000000000,
+  "fiberId": 3,
   "model": {
     "id": "test-model",
     "providerID": "test"

@@ -18,6 +18,7 @@ def check(name, reply):
         assert answered < types.index("session.tool.failed" if reply == "reject" else "session.tool.success")
     if reply == "reject":
         assert types[-1] == "session.step.failed" and "failure" in exit
+        assert exit["failure"]["reasons"] == [{"_tag": "Interrupt", "fiberId": tape["fiberId"]}]
     else:
         assert types[-1] == "session.step.ended"
         assert exit["outcome"] == {"_tag": "Completed", "needsContinuation": bool(reply)}
