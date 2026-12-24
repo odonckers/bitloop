@@ -1,0 +1,161 @@
+namespace runner
+
+// createStreamEventPublisher keeps insertion order, including on flush.
+priv fn tool_index(s: Step, id: str) -> u64 {
+    for i in 0..s.tools.len() {
+        if s.tools[i].id == id { return i }
+    }
+    s.tools.len()
+}
+
+priv fn end_input(mut s: Step, i: u64) {
+    let id = quote(s.tools[i].id)
+    let text = quote(s.tools[i].text)
+    s.tools[i].open = false
+    emit(mut s, "tool.input.ended", ",\"id\":$id,\"text\":$text")
+}
+
+priv fn flush_fragments(mut s: Step) {
+    let text = s.text.clone()
+    let reasoning = s.reasoning.clone()
+    end_fragment(mut s, "text", mut text)
+    end_fragment(mut s, "reasoning", mut reasoning)
+    s.text = move text
+    s.reasoning = move reasoning
+    for i in 0..s.tools.len() {
+        if s.tools[i].open { end_input(mut s, i) }
+    }
+}
+
+priv fn fail_tool(mut s: Step, i: u64, error: str) {
+    if s.tools[i].settled { return }
+    s.tools[i].settled = true
+    let id = quote(s.tools[i].id)
+    let executed = s.tools[i].hosted
+    emit(mut s, "tool.failed", ",\"id\":$id,\"error\":$error,\"executed\":$executed")
+}
+
+priv fn tool_success(mut s: Step, i: u64, content: str, extra: str) {
+    s.tools[i].settled = true
+    let id = quote(s.tools[i].id)
+    let executed = s.tools[i].hosted
+    emit(mut s, "tool.success", ",\"id\":$id,\"content\":$content,\"executed\":$executed$extra")
+}
+
+priv fn hosted_result(mut s: Step, i: u64, result: std.json.Cursor) fails { std.json.Bad } {
+    let tag = result.field("type")?.as_str()?
+    if s.tools[i].settled {
+        if tag != "error" { s.defect = "Duplicate tool result: ${s.tools[i].id}" }
+        return
+    }
+    let value = result.field("value")?
+    let rendered = if value.kind()? == std.json.Kind.Str { value.as_str()? } else { compact(value)? }
+    if tag == "error" {
+        fail_tool(mut s, i, session_error("tool.execution", rendered))
+        return
+    }
+    let content = if tag == "content" && compact(value)? != "[]" {
+        compact(value)?
+    } else { "[{\"type\":\"text\",\"text\":${quote(rendered)}}]" }
+    let extra = if tag == "json" && s.tools[i].hosted { ",\"native\":{\"$$opencodeJsonResult\":true}" } else { "" }
+    tool_success(mut s, i, content, extra)
+}
+
+priv fn tool_event(mut s: Step, event: std.json.Cursor, tag: str, id: str) fails { std.json.Bad, Unsupported } {
+    let name = event.field("name")?.as_str()?
+    let hosted = event.bool_or("providerExecuted", false)?
+    let i = tool_index(s, id)
+    let fresh = i == s.tools.len()
+    if tag == "tool-call" || tag == "tool-input-start" || tag == "tool-input-error" {
+        first_token(mut s)
+        if fresh {
+            s.tools.push(Call { id: id.clone(), name: name.clone(), hosted })
+            flush_pending(mut s)
+            emit(mut s, "tool.input.started", ",\"id\":${quote(id)},\"name\":${quote(name)}")
+        }
+    } else if fresh {
+        s.defect = match tag {
+            "tool-input-delta" => "Tool input delta before start: $id"
+            "tool-input-end" => "Tool input end before start: $id"
+            _ => "Tool result before call: $id"
+        }
+        return
+    }
+    if name != s.tools[i].name {
+        let part = if tag == "tool-result" { "result" } else { "input" }
+        s.defect = "Tool $part name changed for $id: ${s.tools[i].name} -> $name"
+        return
+    }
+    match tag {
+        "tool-input-start" => {
+            if s.tools[i].received || !s.tools[i].open { s.defect = "Duplicate tool input start: $id" }
+        }
+        "tool-input-delta" => {
+            if !s.tools[i].open { s.defect = "Tool input delta after end: $id"; return }
+            s.tools[i].received = true
+            s.tools[i].text.push(event.field("text")?.as_str()?)
+        }
+        "tool-input-end" => {
+            if !s.tools[i].open { s.defect = "Duplicate tool input end: $id"; return }
+            end_input(mut s, i)
+        }
+        "tool-input-error" => {
+            if s.tools[i].called || s.tools[i].settled {
+                s.defect = "Malformed tool input after call settlement: $id"
+                return
+            }
+            s.tools[i].text = event.field("raw")?.as_str()?
+            if s.tools[i].open { end_input(mut s, i) }
+            s.tools[i].malformed = true
+        }
+        "tool-call" => {
+            if s.tools[i].open { end_input(mut s, i) }
+            if s.tools[i].called { s.defect = "Duplicate tool call: $id"; return }
+            s.tools[i].called = true
+            s.tools[i].hosted = hosted
+            let value = event.field("input")?
+            let input = if value.kind()? == std.json.Kind.Object { compact(value)? } else { "{\"value\":${compact(value)?}}" }
+            s.tools[i].input = input.clone()
+            emit(mut s, "tool.called", ",\"id\":${quote(id)},\"input\":$input,\"executed\":$hosted")
+        }
+        "tool-result" => {
+            if !s.tools[i].called { s.defect = "Tool result before call: $id"; return }
+            hosted_result(mut s, i, event.field("result")?)?
+        }
+        _ => fail Unsupported { reason: tag.clone() }
+    }
+}
+
+priv fn fail_input(mut s: Step, i: u64) fails { Unsupported } {
+    let text = s.tools[i].text.clone()
+    // The source slices by UTF-16 units, so reject excerpts outside this slice.
+    if text.len() > 2048 || !std.text.is_ascii(text) { fail Unsupported { reason: "non-ASCII or long input excerpt" } }
+    let length = s.finish == "length"
+    let malformed = s.tools[i].malformed && !length
+    let kind = if malformed { "tool.input-json" } else { "tool.input-incomplete" }
+    let description = if length {
+        "The tool call was not executed because the output token limit (stop reason: length) was reached before you could complete the arguments. Break large payloads into smaller tool calls and reissue the call with complete arguments."
+    } else if malformed {
+        "The tool input could not be parsed as JSON, so the call was not executed. Reissue the call with valid JSON arguments."
+    } else {
+        "Tool call arguments were not completed and were not executed. Reissue the call with complete arguments."
+    }
+    let excerpt = if text == "" { "" } else { "\n\nInput excerpt (first ${text.len()} of ${text.len()} characters):\n$text" }
+    fail_tool(mut s, i, session_error(kind, "$description$excerpt"))
+}
+
+priv fn flush(mut s: Step) fails { Unsupported } {
+    flush_fragments(mut s)
+    for i in 0..s.tools.len() {
+        if s.tools[i].malformed && !s.tools[i].settled { fail_input(mut s, i)? }
+    }
+}
+
+priv fn fail_assistant(mut s: Step, error: str) fails { Unsupported } {
+    flush(mut s)?
+    for i in 0..s.tools.len() {
+        if !s.tools[i].called { fail_tool(mut s, i, error) }
+    }
+    start_assistant(mut s)
+    if s.failure == "" { s.failure = error.clone() }
+}

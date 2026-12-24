@@ -1,0 +1,15 @@
+namespace runner
+
+test "stop without visible output is empty" {
+    let result = attempt(r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{"id":"f","providerID":"test"},"cost":[],"events":[{"type":"finish","reason":"stop"}]}"#)?
+    assert result.outcome == r#"{"_tag":"EmptyResponse"}"#
+    assert result.events.len() == 3
+    assert result.events[1].kind == "session.step.streamed"
+}
+
+test "last step cannot launch a local tool" {
+    let result = attempt(r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{"id":"f","providerID":"test"},"cost":[],"lastStep":true,"events":[{"type":"tool-call","name":"read","id":"r","input":{}},{"type":"finish","reason":"tool-calls"}]}"#)?
+    assert result.outcome == r#"{"needsContinuation":false,"_tag":"Completed"}"#
+    assert result.events[6].kind == "session.tool.failed"
+    assert result.events[6].data.contains("Tools are disabled on the last step.")
+}

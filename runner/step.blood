@@ -1,0 +1,141 @@
+namespace runner
+
+// SessionStep.make().attempt. The supplied stream and tool outcomes stand
+// in for the effects at the boundary. No input is interpreted as a command.
+pub fn attempt(input: str) -> Attempt fails { std.json.Bad, Unsupported } {
+    let doc = std.json.Cursor.new(input)
+    doc.skip_value()?
+    if !doc.at_end() { fail Unsupported { reason: "more than one attempt" } }
+    let tape = std.json.Cursor.new(input)
+    let s = Step {
+        session_id: tape.field("sessionID")?.as_str()?
+        assistant_id: tape.field("assistantMessageID")?.as_str()?
+        agent: tape.field("agent")?.as_str()?
+        model: compact(tape.field("model")?)?
+        started: tape.field("clock")?.as_u64()?
+    }
+    let stream = tape.field("events")?
+    while stream.next_elem()? is .Some(event) {
+        publish(mut s, event)?
+        if s.defect != "" { break }
+    }
+    flush(mut s)?
+    if s.step_started { emit(mut s, "step.streamed", "") }
+
+    let interrupted = tape.bool_or("streamInterrupted", false)?
+    let last = tape.bool_or("lastStep", false)?
+    let ends_turn_tool = tape.str_or("endsTurnTool", "")?
+    let ends_turn = false
+    let declined = false
+    let local = false
+    for i in 0..s.tools.len() {
+        if !s.tools[i].called || s.tools[i].hosted { continue }
+        let ends = ends_turn_tool != "" && ends_turn_tool == s.tools[i].name
+        if last && !ends {
+            fail_tool(mut s, i, session_error("tool.execution", "Tools are disabled on the last step."))
+            continue
+        }
+        if local { fail Unsupported { reason: "concurrent local tool fibers" } }
+        local = true
+        if interrupted {
+            fail_tool(mut s, i, session_error("aborted", "Tool execution interrupted"))
+        } else if tape.opt_field("decision")?.is_some() && interaction(mut s, i, tape)? {
+            declined = true
+            fail_tool(mut s, i, session_error("aborted", "The user declined this tool call"))
+        } else {
+            let result = tape.field("toolResult")?
+            let content = compact(result.field("content")?)?
+            if content == "[]" { fail Unsupported { reason: "empty tool result" } }
+            let extra = if result.opt_field("metadata")? is .Some(metadata) { ",\"metadata\":${compact(metadata)?}" } else { "" }
+            tool_success(mut s, i, content, extra)
+            if ends { ends_turn = true }
+        }
+    }
+
+    let provider = failure_state(s, tape)?
+    if provider.recovery != "" { return Attempt { events: move s.events, outcome: provider.recovery.clone() } }
+    if provider.retry != "" && !s.output_started {
+        start_assistant(mut s)
+        return Attempt { events: move s.events, outcome: retry_outcome(provider, false) }
+    }
+    if provider.error != "" { fail_assistant(mut s, provider.error)? }
+    // Step settles the assistant before handing the exit back to the caller.
+    if s.defect != "" && s.output_started {
+        let error = session_error("unknown", s.defect)
+        fail_assistant(mut s, error)?
+    }
+    if declined || interrupted {
+        for i in 0..s.tools.len() { fail_tool(mut s, i, session_error("aborted", "Tool execution interrupted")) }
+        fail_assistant(mut s, session_error("aborted", "Step interrupted"))?
+    }
+    settle_inputs(mut s)?
+    publish_terminal(mut s, tape)?
+    if provider.retry != "" && !declined && !interrupted {
+        return Attempt { events: move s.events, outcome: retry_outcome(provider, true) }
+    }
+    if provider.cause != "" {
+        let failure = "{\"_id\":\"Cause\",\"reasons\":[{\"_tag\":\"Fail\",\"error\":${provider.cause}}]}"
+        return Attempt { events: move s.events, failure }
+    }
+    if declined || interrupted {
+        let fiber = tape.field("fiberId")?.as_u64()?
+        let failure = "{\"_id\":\"Cause\",\"reasons\":[{\"_tag\":\"Interrupt\",\"fiberId\":$fiber}]}"
+        return Attempt { events: move s.events, failure }
+    }
+    if s.defect != "" {
+        return Attempt { events: move s.events, failure: r#"{"_id":"Cause","reasons":[{"_tag":"Die","defect":{}}]}"# }
+    }
+    if s.failure != "" {
+        let failure = "{\"_id\":\"Cause\",\"reasons\":[{\"_tag\":\"Fail\",\"error\":{\"_tag\":\"Session.StepFailedError\",\"error\":${s.failure}}}]}"
+        return Attempt { events: move s.events, failure }
+    }
+    let outcome = completion(s, ends_turn, last)
+    Attempt { events: move s.events, outcome }
+}
+
+priv fn settle_inputs(mut s: Step) fails { Unsupported } {
+    let missing = session_error("tool.result-missing", "Provider did not return a tool result")
+    let any_missing = false
+    for i in 0..s.tools.len() {
+        if s.tools[i].settled { continue }
+        if s.provider_failed {
+            fail_tool(mut s, i, session_error("aborted", "Tool execution interrupted"))
+        } else if s.tools[i].hosted {
+            fail_tool(mut s, i, missing)
+            any_missing = true
+        }
+    }
+    if any_missing && s.failure == "" && s.finish == "" { fail_assistant(mut s, missing)? }
+    for i in 0..s.tools.len() {
+        if !s.tools[i].called && !s.tools[i].settled { fail_input(mut s, i)? }
+    }
+}
+
+priv fn publish_terminal(mut s: Step, tape: std.json.Cursor) fails { std.json.Bad, Unsupported } {
+    if s.failure == "" && s.finish == "" { return }
+    let fields = ""
+    if s.failure != "" { fields.push(",\"error\":${s.failure}") }
+    if s.failure == "" || s.finish == "content-filter" { fields.push(",\"finish\":${quote(s.finish)}") }
+    if s.raw_finish != "" { fields.push(",\"rawFinish\":${s.raw_finish}") }
+    if s.finish != "" {
+        let costs = compact(tape.field("cost")?)?
+        let recorded = runner.usage.record(s.usage, costs)
+        if !recorded.starts_with("{") || !recorded.ends_with("}") { fail Unsupported { reason: "usage" } }
+        fields.push(",")
+        fields.push(recorded[1..recorded.len() - 1])
+    }
+    let kind = if s.failure != "" { "step.failed" } else { "step.ended" }
+    emit(mut s, kind, fields)
+}
+
+priv fn completion(s: Step, ends_turn: bool, last: bool) -> str {
+    let visible = s.has_text || !s.tools.is_empty()
+    let continuation = false
+    for call in s.tools {
+        if !call.hosted && (call.called || call.settled) { continuation = true }
+    }
+    let needs_more = !ends_turn && !last && continuation
+    if s.finish == "stop" && !visible { return r#"{"_tag":"EmptyResponse"}"# }
+    let tag = if s.finish == "length" { "OutputLimit" } else { "Completed" }
+    "{\"needsContinuation\":$needs_more,\"_tag\":\"$tag\"}"
+}

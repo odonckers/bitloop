@@ -1,0 +1,63 @@
+namespace runner
+
+pub struct Unsupported { reason: str }
+pub struct Publication { kind: str, data: str }
+pub struct Attempt {
+    events: Vec<Publication>
+    outcome: str = ""
+    failure: str = ""
+}
+
+priv struct Fragment {
+    id: str = ""
+    ordinal: u64 = 0
+    active: bool = false
+    leading: bool = true
+    text: str = ""
+    pending: str = ""
+}
+
+priv struct Call {
+    id: str
+    name: str
+    input: str = ""
+    text: str = ""
+    received: bool = false
+    open: bool = true
+    called: bool = false
+    hosted: bool = false
+    settled: bool = false
+    malformed: bool = false
+}
+
+// The publisher owns the recorded facts for one SessionStep.attempt.
+priv struct Step {
+    session_id: str
+    agent: str
+    model: str
+    assistant_id: str
+    snapshot: str = ""
+    started: u64 = 0
+    events: Vec<Publication> = []
+    step_started: bool = false
+    output_started: bool = false
+    has_text: bool = false
+    text: Fragment = Fragment {}
+    reasoning: Fragment = Fragment {}
+    tools: Vec<Call> = []
+    finish: str = ""
+    raw_finish: str = ""
+    usage: str = "null"
+    failure: str = ""
+    defect: str = ""
+    provider_failed: bool = false
+}
+
+priv fn quote(value: str) -> str { std.json.encode(value) }
+priv fn compact(value: std.json.Cursor) -> str fails { std.json.Bad } {
+    std.json.Value.parse_bytes(value.raw()?)?.encode()
+}
+priv fn optional(obj: std.json.Cursor, key: str, fallback: str) -> str fails { std.json.Bad } {
+    if obj.opt_field(key)? is .Some(v) { return compact(v)? }
+    fallback.clone()
+}

@@ -1,0 +1,60 @@
+namespace runner
+
+// Only the AIError cases covered by the deterministic step probes.
+// The retry policy belongs to input.retry. This code consumes its decision.
+priv struct FailureState {
+    error: str = ""
+    cause: str = ""
+    recovery: str = ""
+    retry: str = ""
+}
+
+priv fn retry_outcome(state: FailureState, fresh: bool) -> str {
+    let extra = if fresh { ",\"freshAssistant\":true" } else { "" }
+    "{\"error\":${state.error},\"decision\":${state.retry}$extra,\"_tag\":\"Retry\"}"
+}
+
+priv fn failure_state(s: Step, tape: std.json.Cursor) -> FailureState fails { std.json.Bad, Unsupported } {
+    let state = FailureState {}
+    let eligible = true
+    if tape.opt_field("streamFailure")? is .Some(error) {
+        if error.str_or("_tag", "")? != "AI.Error" { fail Unsupported { reason: "stream cause" } }
+        let reason = error.field("reason")?
+        let tag = reason.field("_tag")?.as_str()?
+        if !s.output_started {
+            if (tag == "ContextOverflow" || tag == "PayloadTooLarge") && tape.bool_or("recoverOverflow", false)? {
+                return FailureState { recovery: r#"{"_tag":"Compacted"}"# }
+            }
+            let recovery = reason.str_or("recovery", "")?
+            if tag == "Network" && tape.bool_or("recoverContinuation", false)? && (recovery == "retry-full" || recovery == "rotate-and-retry-full") {
+                return FailureState { recovery: r#"{"_tag":"RecoverFull"}"# }
+            }
+        }
+        eligible = tag != "ContextOverflow" && tag != "PayloadTooLarge" && tag != "MediaLimit"
+        let kind = match tag {
+            "RateLimit" => "provider.rate-limit"
+            "ContextOverflow" | "PayloadTooLarge" | "MediaLimit" => "provider.invalid-request"
+            "Provider" => match reason.str_or("problem", "")? {
+                "internal" => "provider.internal"
+                "unknown" => "provider.unknown"
+                _ => "provider.invalid-output"
+            }
+            _ => fail Unsupported { reason: tag.clone() }
+        }
+        if reason.opt_field("body")?.is_some() || reason.opt_field("http")?.is_some() || reason.opt_field("retryAfterMs")?.is_some() {
+            fail Unsupported { reason: "provider error metadata" }
+        }
+        state.error = session_error(kind, reason.field("message")?.as_str()?)
+        state.cause = compact(error)?
+    } else if s.finish == "unknown" {
+        state.error = session_error("provider.invalid-output", "The provider response ended with an unknown finish reason.")
+    } else if s.finish == "content-filter" {
+        state.error = s.failure.clone()
+    }
+    if eligible && state.error != "" {
+        if tape.opt_field("retry")? is .Some(decision) {
+            if decision.field("retry")?.as_bool()? { state.retry = compact(decision)? }
+        }
+    }
+    move state
+}

@@ -1,0 +1,45 @@
+namespace runner
+
+// The reference suspends prepared.executeTool until Step.Streamed.
+// A recorded Permission.reply is input. This adapter grants no authority.
+priv fn interaction(mut s: Step, i: u64, tape: std.json.Cursor) -> bool fails { std.json.Bad, Unsupported } {
+    let decision = tape.field("decision")?
+    let reply = decision.field("reply")?.as_str()?
+    if reply != "reject" && reply != "once" { fail Unsupported { reason: "permission reply" } }
+    let request = quote(decision.field("id")?.as_str()?)
+    let session = quote(s.session_id)
+    let call = quote(s.tools[i].id)
+    let action = quote(s.tools[i].name)
+    let message = quote(s.assistant_id)
+    let args = std.json.Cursor.new(s.tools[i].input)
+    let resource = if args.opt_str("filePath")? is .Some(path) { quote(path) } else { quote(args.field("command")?.as_str()?) }
+    let source = "{\"type\":\"tool\",\"messageID\":$message,\"id\":$call}"
+    let asked = "{\"id\":$request,\"sessionID\":$session,\"action\":$action,\"resources\":[$resource],\"source\":$source}"
+    s.events.push(Publication { kind: "permission.asked", data: asked })
+    let answer = "{\"sessionID\":$session,\"requestID\":$request,\"reply\":${quote(reply)}}"
+    s.events.push(Publication { kind: "permission.replied", data: answer })
+    reply == "reject"
+}
+
+priv fn definition(kind: str) -> str {
+    let ephemeral = kind == "session.text.delta" || kind == "session.reasoning.delta" || kind.starts_with("permission.")
+    if ephemeral { return "{\"type\":${quote(kind)},\"durability\":\"ephemeral\"}" }
+    let version: u64 = if kind == "session.tool.success" || kind == "session.tool.failed" { 2 } else { 1 }
+    "{\"type\":${quote(kind)},\"durability\":\"durable\",\"durable\":{\"aggregate\":\"sessionID\",\"version\":$version}}"
+}
+
+pub fn jsonl(result: Attempt) -> str {
+    let output = ""
+    for event in result.events {
+        output.push("{\"publish\":[${definition(event.kind)},${event.data}]}\n")
+    }
+    if result.failure != "" { output.push("{\"failure\":${result.failure}}\n") }
+    else { output.push("{\"outcome\":${result.outcome}}\n") }
+    output
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, Unsupported } {
+    let input = std.sys.Stdio.read_all_bytes(4194304)?.into_str()?
+    let result = attempt(input)?
+    std.sys.Stdio.write_out(jsonl(result))?
+}

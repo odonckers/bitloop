@@ -1,0 +1,116 @@
+namespace runner
+
+// Port of createStreamEventPublisher in packages/core/src/session/runner/publish-stream-event.ts.
+priv fn emit(mut s: Step, kind: str, fields: str) {
+    let data = "{\"sessionID\":${quote(s.session_id)},\"assistantMessageID\":${quote(s.assistant_id)}$fields}"
+    s.events.push(Publication { kind: "session.$kind", data })
+}
+
+priv fn start_assistant(mut s: Step) {
+    if s.step_started { return }
+    s.step_started = true
+    let snapshot = if s.snapshot == "" { "" } else { ",\"snapshot\":${quote(s.snapshot)}" }
+    let data = "{\"sessionID\":${quote(s.session_id)},\"agent\":${quote(s.agent)},\"model\":${s.model},\"assistantMessageID\":${quote(s.assistant_id)}$snapshot,\"started\":${s.started}}"
+    s.events.push(Publication { kind: "session.step.started", data })
+}
+
+priv fn first_token(mut s: Step) {
+    if s.output_started { return }
+    s.output_started = true
+    start_assistant(mut s)
+    emit(mut s, "step.first-token", "")
+}
+
+priv fn session_error(kind: str, message: str) -> str {
+    "{\"type\":${quote(kind)},\"message\":${quote(message)}}"
+}
+
+priv fn flush_delta(mut s: Step, kind: str, mut f: Fragment) {
+    if f.pending == "" { return }
+    emit(mut s, "$kind.delta", ",\"ordinal\":${f.ordinal},\"delta\":${quote(f.pending)}")
+    f.pending = ""
+}
+
+priv fn flush_pending(mut s: Step) {
+    let text = s.text.clone()
+    let reasoning = s.reasoning.clone()
+    flush_delta(mut s, "text", mut text)
+    flush_delta(mut s, "reasoning", mut reasoning)
+    text.leading = true
+    reasoning.leading = true
+    s.text = move text
+    s.reasoning = move reasoning
+}
+
+priv fn end_fragment(mut s: Step, kind: str, mut f: Fragment) {
+    if !f.active { return }
+    flush_delta(mut s, kind, mut f)
+    emit(mut s, "$kind.ended", ",\"ordinal\":${f.ordinal},\"text\":${quote(f.text)}")
+    f.active = false
+    f.ordinal += 1
+    f.text = ""
+}
+
+priv fn fragment(mut s: Step, event: std.json.Cursor, tag: str, kind: str, id: str) fails { std.json.Bad, Unsupported } {
+    let f = if kind == "text" { s.text.clone() } else { s.reasoning.clone() }
+    if tag == "$kind-start" {
+        first_token(mut s)
+        if f.active {
+            if f.id == id { s.defect = "Duplicate $kind start: $id" }
+            else if kind == "text" { s.defect = "text start before end: $id" }
+            else { fail Unsupported { reason: "overlapping reasoning" } }
+            return
+        }
+        flush_pending(mut s)
+        f.id = id.clone()
+        f.active = true
+        f.leading = true
+        emit(mut s, "$kind.started", ",\"ordinal\":${f.ordinal}")
+    } else if tag == "$kind-delta" {
+        if !f.active || f.id != id { s.defect = "$kind delta before start: $id"; return }
+        let text = event.field("text")?.as_str()?
+        if kind == "text" && text.trim() != "" { s.has_text = true }
+        f.text.push(text)
+        f.pending.push(text)
+        // A leading chunk is published immediately. The deterministic stream
+        // has no clock advancement through the 100 ms trailing batch timer.
+        if f.leading && f.pending != "" {
+            flush_delta(mut s, kind, mut f)
+            f.leading = false
+        }
+    } else {
+        if !f.active || f.id != id { s.defect = "$kind end before start: $id"; return }
+        if event.opt_str("text")? is .Some(value) {
+            if kind == "text" && value.trim() != "" { s.has_text = true }
+            f.text = move value
+        }
+        end_fragment(mut s, kind, mut f)
+    }
+    if kind == "text" { s.text = move f } else { s.reasoning = move f }
+}
+
+priv fn publish(mut s: Step, event: std.json.Cursor) fails { std.json.Bad, Unsupported } {
+    if s.provider_failed || s.defect != "" { return }
+    let tag = event.field("type")?.as_str()?
+    let id = event.str_or("id", "")?
+    match tag {
+        "text-start" | "text-delta" | "text-end" => fragment(mut s, event, tag, "text", id)?
+        "reasoning-start" | "reasoning-delta" | "reasoning-end" => fragment(mut s, event, tag, "reasoning", id)?
+        "tool-input-start" | "tool-input-delta" | "tool-input-end" | "tool-input-error" | "tool-call" | "tool-result" => tool_event(mut s, event, tag, id)?
+        "finish" => {
+            start_assistant(mut s)
+            flush_fragments(mut s)
+            if s.finish != "" { s.defect = "Duplicate step finish"; return }
+            s.finish = event.field("reason")?.as_str()?
+            s.raw_finish = optional(event, "raw", "")?
+            s.usage = optional(event, "usage", "null")?
+            if s.finish == "content-filter" {
+                s.provider_failed = true
+                let detail = event.str_or("detail", "")?
+                let suffix = if detail == "" { "" } else { ": $detail" }
+                fail_assistant(mut s, session_error("provider.content-filter", "Provider blocked the response$suffix"))?
+            }
+        }
+        _ => fail Unsupported { reason: tag.clone() }
+    }
+}
