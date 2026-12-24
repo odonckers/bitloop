@@ -45,7 +45,7 @@ priv fn flush_pending(mut s: Step) {
 priv fn end_fragment(mut s: Step, kind: str, mut f: Fragment) {
     if !f.active { return }
     flush_delta(mut s, kind, mut f)
-    emit(mut s, "$kind.ended", ",\"ordinal\":${f.ordinal},\"text\":${quote(f.text)}")
+    emit(mut s, "$kind.ended", ",\"ordinal\":${f.ordinal},\"text\":${quote(f.text)}${native_field(f.native_data)}")
     f.active = false
     f.ordinal += 1
     f.text = ""
@@ -53,6 +53,7 @@ priv fn end_fragment(mut s: Step, kind: str, mut f: Fragment) {
 
 priv fn fragment(mut s: Step, event: std.json.Cursor, tag: str, kind: str, id: str) fails { std.json.Bad, Unsupported } {
     let f = if kind == "text" { s.text.clone() } else { s.reasoning.clone() }
+    let metadata = native_data(s, event)?
     if tag == "$kind-start" {
         first_token(mut s)
         if f.active {
@@ -65,11 +66,14 @@ priv fn fragment(mut s: Step, event: std.json.Cursor, tag: str, kind: str, id: s
         f.id = id.clone()
         f.active = true
         f.leading = true
-        emit(mut s, "$kind.started", ",\"ordinal\":${f.ordinal}")
+        f.native_data = metadata.clone()
+        let extra = if kind == "reasoning" { native_field(metadata) } else { "" }
+        emit(mut s, "$kind.started", ",\"ordinal\":${f.ordinal}$extra")
     } else if tag == "$kind-delta" {
         if !f.active || f.id != id { s.defect = "$kind delta before start: $id"; return }
         let text = event.field("text")?.as_str()?
-        if kind == "text" && text.trim() != "" { s.has_text = true }
+        if kind == "text" && visible_text(text) { s.has_text = true }
+        f.native_data = spread(f.native_data, metadata)?
         f.text.push(text)
         f.pending.push(text)
         // A leading chunk is published immediately. The deterministic stream
@@ -81,9 +85,10 @@ priv fn fragment(mut s: Step, event: std.json.Cursor, tag: str, kind: str, id: s
     } else {
         if !f.active || f.id != id { s.defect = "$kind end before start: $id"; return }
         if event.opt_str("text")? is .Some(value) {
-            if kind == "text" && value.trim() != "" { s.has_text = true }
+            if kind == "text" && visible_text(value) { s.has_text = true }
             f.text = move value
         }
+        f.native_data = spread(f.native_data, metadata)?
         end_fragment(mut s, kind, mut f)
     }
     if kind == "text" { s.text = move f } else { s.reasoning = move f }
@@ -103,6 +108,7 @@ priv fn publish(mut s: Step, event: std.json.Cursor) fails { std.json.Bad, Unsup
             if s.finish != "" { s.defect = "Duplicate step finish"; return }
             s.finish = event.field("reason")?.as_str()?
             s.raw_finish = optional(event, "raw", "")?
+            s.finish_native = native_data(s, event)?
             s.usage = optional(event, "usage", "null")?
             if s.finish == "content-filter" {
                 s.provider_failed = true

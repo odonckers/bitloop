@@ -1,0 +1,42 @@
+namespace runner
+
+// String.trim in the publisher uses ECMAScript WhiteSpace and LineTerminator.
+priv fn visible_text(text: str) -> bool {
+    for c in std.text.chars(text) {
+        if (c >= 9 && c <= 13) || c == 32 || c == 160 || c == 5760 ||
+           (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 ||
+           c == 8239 || c == 8287 || c == 12288 || c == 65279 { continue }
+        return true
+    }
+    false
+}
+
+priv fn native_data(s: Step, event: std.json.Cursor) -> str fails { std.json.Bad } {
+    let .Some(meta) = event.opt_field("native")? else { return "" }
+    optional(meta, s.metadata_key, "")?
+}
+
+priv fn native_field(data: str) -> str {
+    if data == "" { "" } else { ",\"native\":$data" }
+}
+
+// JS object spread retains a replaced property's original position.
+priv fn spread(left: str, right: str) -> str fails { std.json.Bad } {
+    if left == "" { return right.clone() }
+    if right == "" { return left.clone() }
+    let fields = Map.new<str, str>()
+    for input in [left.clone(), right.clone()] {
+        let obj = std.json.Cursor.new(input)
+        while obj.next_field()? is .Some(item) {
+            fields.insert(item.key_str()?, compact(item.value)?)
+        }
+    }
+    let result = "{"
+    for key in fields.keys_view() {
+        let .Some(value) = fields.get_view(key) else { continue }
+        if result != "{" { result.push(",") }
+        result.push("${quote(key)}:$value")
+    }
+    result.push("}")
+    move result
+}

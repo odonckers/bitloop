@@ -49,7 +49,7 @@ For a turn, keep **one** Policy per upstream `make` lifetime. The state holds
 two independent schedules, one attempt counter starting at 1 and a shared
 timeout count. It deliberately moves instead of implicitly copying.
 
-1. Call `let state = runner.retry.make()` once. On each failure call
+1. Call `let state = runner.retry.make()` once inside each `runStep` (llm.ts:316). Reuse it across attempts of that step only. On each failure call
    `let p = runner.retry.policy(mut state, input)?`. A general step spends one
    of ten slots even for a false proposal. Unreachable retries use a separate
    one-hour window inclusive of its endpoint. The fourth timeout suppresses

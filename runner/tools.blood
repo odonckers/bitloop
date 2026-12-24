@@ -42,22 +42,26 @@ priv fn tool_success(mut s: Step, i: u64, content: str, metadata: str, native: s
     emit(mut s, "tool.success", ",\"id\":$id,\"content\":$content$metadata,\"executed\":$executed$native")
 }
 
-priv fn hosted_result(mut s: Step, i: u64, result: std.json.Cursor) fails { std.json.Bad } {
+priv fn hosted_result(mut s: Step, i: u64, result: std.json.Cursor, metadata: str) fails { std.json.Bad } {
     let tag = result.field("type")?.as_str()?
     if s.tools[i].settled {
         if tag != "error" { s.defect = "Duplicate tool result: ${s.tools[i].id}" }
         return
     }
     let value = result.field("value")?
-    let rendered = if value.kind()? == std.json.Kind.Str { value.as_str()? } else { compact(value)? }
+    let rendered = if tag != "json" && value.kind()? == std.json.Kind.Str { value.as_str()? } else { compact(value)? }
     if tag == "error" {
-        fail_tool(mut s, i, session_error("tool.execution", rendered))
+        s.tools[i].settled = true
+        let error = session_error("tool.execution", rendered)
+        emit(mut s, "tool.failed", ",\"id\":${quote(s.tools[i].id)},\"error\":$error,\"executed\":${s.tools[i].hosted}${native_field(metadata)}")
         return
     }
     let content = if tag == "content" && compact(value)? != "[]" {
         compact(value)?
     } else { "[{\"type\":\"text\",\"text\":${quote(rendered)}}]" }
-    let extra = if tag == "json" && s.tools[i].hosted { ",\"native\":{\"$$opencodeJsonResult\":true}" } else { "" }
+    let extra = if tag == "json" && s.tools[i].hosted {
+        native_field(spread(metadata, "{\"$$opencodeJsonResult\":true}")?)
+    } else { native_field(metadata) }
     tool_success(mut s, i, content, "", extra)
 }
 
@@ -116,11 +120,14 @@ priv fn tool_event(mut s: Step, event: std.json.Cursor, tag: str, id: str) fails
             let value = event.field("input")?
             let input = if value.kind()? == std.json.Kind.Object { compact(value)? } else { "{\"value\":${compact(value)?}}" }
             s.tools[i].input = input.clone()
-            emit(mut s, "tool.called", ",\"id\":${quote(id)},\"input\":$input,\"executed\":$hosted")
+            let extra = native_field(native_data(s, event)?)
+            emit(mut s, "tool.called", ",\"id\":${quote(id)},\"input\":$input,\"executed\":$hosted$extra")
         }
         "tool-result" => {
             if !s.tools[i].called { s.defect = "Tool result before call: $id"; return }
-            hosted_result(mut s, i, event.field("result")?)?
+            let metadata = native_data(s, event)?
+            if hosted { s.tools[i].hosted = true }
+            hosted_result(mut s, i, event.field("result")?, metadata)?
         }
         _ => fail Unsupported { reason: tag.clone() }
     }
@@ -128,8 +135,16 @@ priv fn tool_event(mut s: Step, event: std.json.Cursor, tag: str, id: str) fails
 
 priv fn fail_input(mut s: Step, i: u64) fails { Unsupported } {
     let text = s.tools[i].text.clone()
-    // The source slices by UTF-16 units, so reject excerpts outside this slice.
-    if text.len() > 2048 || !std.text.is_ascii(text) { fail Unsupported { reason: "non-ASCII or long input excerpt" } }
+    let units: u64 = 0
+    let end = text.len()
+    for (index, c) in std.text.char_indices(text) {
+        if units == 2048 { end = index }
+        if units == 2047 && c > 65535 { fail Unsupported { reason: "excerpt splits surrogate pair" } }
+        units += if c > 65535 { 2 } else { 1 }
+    }
+    let count = if units > 2048 { 2048 } else { units }
+    let suffix = if units > 2048 { "\n[truncated]" } else { "" }
+    let prefix = text[..end]
     let length = s.finish == "length"
     let malformed = s.tools[i].malformed && !length
     let kind = if malformed { "tool.input-json" } else { "tool.input-incomplete" }
@@ -140,7 +155,7 @@ priv fn fail_input(mut s: Step, i: u64) fails { Unsupported } {
     } else {
         "Tool call arguments were not completed and were not executed. Reissue the call with complete arguments."
     }
-    let excerpt = if text == "" { "" } else { "\n\nInput excerpt (first ${text.len()} of ${text.len()} characters):\n$text" }
+    let excerpt = if text == "" { "" } else { "\n\nInput excerpt (first $count of $units characters):\n$prefix$suffix" }
     fail_tool(mut s, i, session_error(kind, "$description$excerpt"))
 }
 

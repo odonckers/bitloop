@@ -8,7 +8,6 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-RUNNER = "5a0bc47a94d505488716623694fca4e3c7c7ef72"
 FORK = "1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac"
 TURNS = "5b75f284d622fc70b12a3e6889317ff896b01575"
 ORACLE = "d362cc39e9054618e461de89175671d80e6c054f"
@@ -211,18 +210,18 @@ if __name__ == "__main__":
     assert output(root, "git", "rev-parse", "HEAD") == FORK
     assert not output(root, "git", "status", "--porcelain")
     assert output(root, "bun", "--version") == "1.4.4"
-    assert (root/"LICENSE").read_bytes() == (HERE/"LICENSE.opencode").read_bytes()
+    assert (root/"LICENSE").read_bytes() == (HERE.parent/"LICENSE.opencode").read_bytes()
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as work:
         package = Path(work)
         os.environ["HOME"] = work
         os.environ["TMPDIR"] = work
         ref = reference(root/"packages/core")
-        archive = subprocess.check_output(["git", "archive", RUNNER, "runner"], cwd=HERE.parent.parent)
-        subprocess.run(["tar", "-xf", "-", "--strip-components=1"], cwd=package, input=archive, check=True)
-        (package/"outer").mkdir()
-        for src in HERE.glob("*.blood"):
-            shutil.copy(src, package/"outer")
-
+        for src in HERE.parent.rglob("*.blood"):
+            if ".blood" in src.parts or package in src.parents or not src.is_file():
+                continue
+            dest = package/src.relative_to(HERE.parent)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(src, dest)
         (package/"outer/reference_test.blood").write_text("\n".join([*checks(ref), *recorded(), *turns()]) + "\n")
         for cmd in (["check"], ["test", "--engine", "vm"], ["test", "--engine", "native"]):
             subprocess.run(["blood", *cmd], cwd=package, check=True)

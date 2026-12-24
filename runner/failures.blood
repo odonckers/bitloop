@@ -36,7 +36,10 @@ priv fn failure_state(s: Step, tape: std.json.Cursor, mut policy: runner.retry.P
             }
         }
         eligible = tag != "ContextOverflow" && tag != "PayloadTooLarge" && tag != "MediaLimit"
+        let poll = tag == "Timeout" && reason.str_or("scope", "")? == "poll"
+        if poll { proposed = s.output_started && reason.str_or("operation", "")? == "read" }
         let kind = match tag {
+            "Timeout" => if poll { "provider.timeout" } else { "provider.transport" }
             "RateLimit" => "provider.rate-limit"
             "ContextOverflow" | "PayloadTooLarge" | "MediaLimit" => "provider.invalid-request"
             "Provider" => match reason.str_or("problem", "")? {

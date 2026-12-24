@@ -17,12 +17,17 @@ pub fn attempt_with_policy(input: str, mut policy: runner.retry.Policy) -> Attem
         assistant_id: tape.field("assistantMessageID")?.as_str()?
         agent: tape.field("agent")?.as_str()?
         model: compact(tape.field("model")?)?
+        metadata_key: tape.str_or("metadataKey", tape.field("model")?.str_or("providerID", "")?)?
         started: tape.field("clock")?.as_u64()?
     }
     let stream = tape.field("events")?
     while stream.next_elem()? is .Some(event) {
         publish(mut s, event)?
         if s.defect != "" { break }
+    }
+    if !s.step_started && tape.bool_or("streamInterrupted", false)? && !tape.bool_or("snapshotReady", false)? {
+        let fiber = tape.field("fiberId")?.as_u64()?
+        return Attempt { events: [], failure: "{\"_id\":\"Cause\",\"reasons\":[{\"_tag\":\"Interrupt\",\"fiberId\":$fiber}]}" }
     }
     flush(mut s)?
     if s.step_started { emit(mut s, "step.streamed", "") }
@@ -122,6 +127,7 @@ priv fn publish_terminal(mut s: Step, tape: std.json.Cursor) fails { std.json.Ba
     if s.failure != "" { fields.push(",\"error\":${s.failure}") }
     if s.failure == "" || s.finish == "content-filter" { fields.push(",\"finish\":${quote(s.finish)}") }
     if s.raw_finish != "" { fields.push(",\"rawFinish\":${s.raw_finish}") }
+    fields.push(native_field(s.finish_native))
     if s.finish != "" {
         let costs = compact(tape.field("cost")?)?
         let recorded = runner.usage.record(s.usage, costs)

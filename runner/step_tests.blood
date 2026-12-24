@@ -35,3 +35,23 @@ test "unsupported permission profiles cannot resume a recorded tool" {
     let accepted = attempt(tape) ?? return
     assert accepted.events.is_empty()
 }
+
+test "normal transport timeout uses the upstream retry proposal" {
+    let result = attempt(r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{},"cost":[],"events":[],"streamFailure":{"_tag":"AI.Error","reason":{"_tag":"Timeout","message":"x"}},"retryPolicy":{"random":0.375}}"#)?
+    assert result.outcome == r#"{"error":{"type":"provider.transport","message":"x"},"decision":{"retry":true,"attempt":2,"delay":1900},"_tag":"Retry"}"#
+}
+
+test "interruption observes snapshot completion before starting the assistant" {
+    let tape = r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{},"cost":[],"events":[],"streamInterrupted":true,"fiberId":8,"snapshotReady":false}"#
+    let pending = attempt(tape)?
+    let ready = attempt(tape.replace("false", "true"))?
+    assert pending.events.is_empty()
+    assert ready.events.len() == 2
+    assert pending.failure == ready.failure
+}
+
+test "ECMAScript whitespace and native fragment merge" {
+    let result = attempt(r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{"providerID":"test"},"cost":[],"events":[{"type":"text-start","id":"t","native":{"test":{"a":1,"b":2}}},{"type":"text-delta","id":"t","text":"\u00a0","native":{"test":{"a":3}}},{"type":"finish","reason":"stop"}]}"#)?
+    assert result.outcome == r#"{"_tag":"EmptyResponse"}"#
+    assert result.events[4].data.ends_with(r#""native":{"a":3,"b":2}}"#)
+}

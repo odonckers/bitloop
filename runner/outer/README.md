@@ -1,15 +1,11 @@
 # Recorded OpenCode session drain
 
-This slice replays local session transitions in Blood 0.0.22. It belongs under
-`runner/outer/` in Heme at `5a0bc47a94d505488716623694fca4e3c7c7ef72`.
-That runner contains the policy port at `3ff56ce2f904fdeddcdc29fd3edfe0a22b855c3b`.
-The slice has no manifest or executable registration. Cherry-pick it after
-the runner. Its only dependencies are the parent runner and Blood std.
+This slice replays local session transitions in Blood 0.0.22. It uses the parent runner and Blood std. The policy is created inside each logical runStep and reused only across attempts within that step.
 
 Both the [fork](https://github.com/odonckers/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac)
 and [upstream](https://github.com/anomalyco/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac)
 are pinned to `1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac`.
-[MIT notice](LICENSE.opencode). Paths below are relative to `packages/core/src/session/`.
+[MIT notice](../LICENSE.opencode). Paths below are relative to `packages/core/src/session/`.
 
 | Source | Blood surface in `runner.outer` |
 | --- | --- |
@@ -77,14 +73,12 @@ root=$PWD
 lab=$(mktemp -d "$root/../outer.XXXXXXXX")
 mkdir "$lab/home"
 export HOME="$lab/home"
-runner=5a0bc47a94d505488716623694fca4e3c7c7ef72
 oracle=5b75f284d622fc70b12a3e6889317ff896b01575
 attempts=d362cc39e9054618e461de89175671d80e6c054f
 pin=1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
-git fetch origin "$runner" "$oracle" "$attempts"
-git archive "$runner" runner | tar xf - -C "$lab"
+git fetch origin "$oracle" "$attempts"
+git archive HEAD runner | tar xf - -C "$lab"
 git archive "$oracle" compatibility/opencode | tar xf - -C "$lab"
-cp -R runner/outer "$lab/runner/"
 cd "$lab"
 git init -q reference
 git -C reference fetch --depth=1 https://github.com/odonckers/opencode.git "$pin"
@@ -104,7 +98,7 @@ blood build -o ../attempt
 python3 compare.py ../attempt ../compatibility/opencode
 ```
 
-The outer comparison runs 13 TestLLM scenarios and 47 tests per Blood
+The outer comparison runs 13 TestLLM scenarios and tests on each Blood
 engine including parent and generated checks. It compares all 16 reach
 combinations, final-step prompts, continuation messages and errors, the
 rate-limit wait payload, and stale failure data. It checks six recorded

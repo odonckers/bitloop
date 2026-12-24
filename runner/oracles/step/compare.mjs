@@ -20,7 +20,23 @@ const limited = new AIError.RateLimit({ message: "slow", retryAfterMs: 3333 })
 const overflow = new AIError.ContextOverflow({ message: "full" })
 const busy = new AIError.Provider({ message: "busy", problem: "internal" })
 const recover = new AIError.Network({ message: "offline", transport: "http", operation: "read", recovery: "retry-full" })
+const hosted = { ...call, providerExecuted: true, native: { test: { call: 1 } } }
+const native = { test: { a: 1, b: "old" }, other: { drop: true } }
 const cases = {
+  "transport timeout": { reason: new AIError.Timeout({message:"x"}), retryPolicy:{random:0.375} },
+  "poll timeout": { reason: new AIError.Timeout({message:"x", scope:"poll"}), retryPolicy:{random:0.375} },
+  "whitespace": { events: [text[0], {...text[1], text:"\u00a0"}, finish("stop")] },
+  "all whitespace": { events: [text[0], {...text[1], text:"\t\v\f\r\n \u00a0\u1680\u2000\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"}, finish("stop")] },
+  "zero width": { events: [text[0], {...text[1], text:"\u200b"}, finish("stop")] },
+  "unicode input": { events:[start, {...partial[1],text:"Ω🚦"},finish("length")] },
+  "long input": { events:[start, {...partial[1],text:"x".repeat(2049)},finish("length")] },
+  "native text": { events:[{...text[0],native}, {...text[1],native:{test:{b:2,c:1}}}, {type:"text-end",id,native:{test:{d:3}}}, {...finish("stop"),native}] },
+  "native reasoning": { events:[{type:"reasoning-start",id,native}, {type:"reasoning-delta",id,text:"x",native:{test:{b:2}}}, {...finish("content-filter"),native}] },
+  "hosted JSON": { events: [{...call, providerExecuted:true}, {...call, type:"tool-result",result:{type:"json",value:"no"}}, finish("stop")] },
+  "native hosted JSON": { events: [hosted, {...hosted, type:"tool-result",result:{type:"json",value:"no"},native}, finish("stop")] },
+  "native hosted error": { events: [hosted, {...hosted, type:"tool-result",result:{type:"error",value:"no"},native}, finish("stop")] },
+  "pending snapshot": { streamInterrupted:true, snapshotReady:false },
+  "completed snapshot": { streamInterrupted:true, snapshotReady:true },
   "empty stop": { events: [finish("stop")] },
   "output limit": { events: [...text, finish("length")] },
   "trailing batch": { events: [...text, ...["b", "c"].map(t => ({ ...text[1], text: t })), finish("stop")] },
@@ -61,6 +77,7 @@ for (const [name, test] of Object.entries(cases)) {
   let stream = Stream.fromArray(events)
   const streamFailure = reason && new AIError({ reason })
   if (streamFailure) stream = Stream.concat(stream, Stream.fail(streamFailure))
+  if (test.snapshotReady) stream = Stream.drain(Stream.fromEffect(Effect.yieldNow))
   if (streamInterrupted) stream = Stream.concat(stream, Stream.fromEffect(Effect.interrupt))
   let toolResult
   let fiberId
@@ -93,14 +110,14 @@ for (const [name, test] of Object.entries(cases)) {
     Effect.provideService(Clock.Clock, clock),
     Effect.provideService(Random.Random, rng),
     Effect.provideService(Bus.Service, bus),
-    Effect.provideService(Snapshot.Service, { capture: () => Effect.void }),
+    Effect.provideService(Snapshot.Service, { capture: () => test.snapshotReady === false ? Effect.never : Effect.void }),
     Effect.provideService(ToolOutput.Service, { truncate: x => Effect.succeed(x) }),
     Effect.provideService(AI.Service, { stream: () => stream }),
   ))
   rows.push(JSON.stringify(Exit.isSuccess(exit) ? { outcome: exit.value } : { failure: exit.cause }))
   const input = JSON.stringify({
     sessionID, assistantMessageID, agent, model: model.ref, clock: 0, cost: [], fiberId,
-    events, streamFailure, streamInterrupted, recoverContinuation: true, recoverOverflow,
+    events, streamFailure, streamInterrupted, snapshotReady:test.snapshotReady, recoverContinuation: true, recoverOverflow,
     retryPolicy, endsTurnTool, toolResult,
   })
   const result = spawnSync(process.env.RUNNER, [], { input, env: {}, timeout: 10000 })
