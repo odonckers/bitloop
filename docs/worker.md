@@ -63,6 +63,8 @@ The boundary follows the [botd ACP adapter](https://github.com/odonckers/botd/tr
 | `heme hold` | Stream `heme approved` and wait for a running-turn interrupt. |
 | Other nonempty text | Return its UTF-8 byte count. |
 
+Both stdio entry points reject duplicate decoded JSON keys at any level, including escaped aliases in nested objects and arrays. Nesting beyond 32 levels is invalid. A malformed or ambiguous frame during a turn closes the pending tool and cancels the prompt before a later answer can take effect. An idle worker reports an invalid request. A valid cancellation for a different session is ignored. A new prompt requires a fresh decision.
+
 ## Synthetic provider contract
 
 The ACP executable calls the pure `plan` and `after` functions in process. The separate `heme-provider` entry exposes the same functions for local testing over newline-delimited JSON. Its only service is stdio. Each frame stands alone. It cannot execute a tool, start a process, issue a grant, or retain a conversation. The worker does not spawn this helper.

@@ -18,7 +18,7 @@ pub fn provider_frame(line: str) -> str fails { std.json.Bad } {
     let doc = std.json.Cursor.new(line)
     doc.skip_value()?
     let frame = std.json.Cursor.new(line)
-    if !doc.at_end() || !unique(frame)? { return INVALID }
+    if !doc.at_end() || !unambiguous(frame, 0)? { return INVALID }
     let tag = frame.field("type")?.as_str()?
     if tag == "cancel" { return r#"{"type":"stop","reason":"cancelled"}"# }
     if tag == "start" {

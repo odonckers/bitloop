@@ -89,6 +89,61 @@ class Turn(unittest.TestCase):
         self.assertEqual(frame["result"]["stopReason"], reason)
         return text, frame["result"]["usage"]
 
+    def raw(self, line):
+        self.worker.stdin.write((line + "\n").encode())
+        self.worker.stdin.flush()
+
+    def ambiguous_then_grant(self, frame):
+        self.prompt()
+        _, request = self.request()
+        self.raw(frame.replace("GRANT", request))
+        self.answer(request)
+        # Close the input so the assertion covers every buffered frame.
+        self.worker.stdin.close()
+        self.worker.wait(timeout=3)
+        self.assertFalse(self.proof.exists(), "late grant created heme-proof.txt")
+        self.assertEqual(self.update("tool_call_update")["status"], "failed")
+        self.terminal(reason="cancelled")
+        self.assertEqual(self.worker.stdout.read(), b"")
+
+    def test_cancel_matching_first(self):
+        self.ambiguous_then_grant(
+            '{"jsonrpc":"2.0","method":"session/cancel",'
+            '"params":{"sessionId":"heme","sessionId":"other"}}')
+
+    def test_cancel_matching_last(self):
+        self.ambiguous_then_grant(
+            '{"jsonrpc":"2.0","method":"session/cancel",'
+            '"params":{"sessionId":"other","sessionId":"heme"}}')
+
+    def test_escaped_cancel(self):
+        self.ambiguous_then_grant(
+            r'{"jsonrpc":"2.0","method":"session/cancel",'
+            r'"params":{"sessionId":"other","session\u0049d":"heme"}}')
+
+    def test_duplicate_envelope(self):
+        self.ambiguous_then_grant(
+            '{"jsonrpc":"2.0","method":"session/cancel","params":{},'
+            '"params":{"sessionId":"heme"}}')
+
+    def test_duplicate_response_id(self):
+        self.ambiguous_then_grant(
+            '{"jsonrpc":"2.0","id":"GRANT","id":"other","result":'
+            '{"outcome":{"outcome":"selected","optionId":"allow_once"}}}')
+
+    def test_invalid_cancel(self):
+        self.ambiguous_then_grant('{"jsonrpc":"2.0","method":"session/cancel","params":{}}')
+
+    def test_ambiguous_requests(self):
+        for params in [
+            '{"sessionId":"heme","sessionId":"other","prompt":[{"type":"text","text":"heme edit"}]}',
+            '{"sessionId":"heme","prompt":[{"type":"text","text":"heme edit","text":"x"}]}',
+            '{"sessionId":"heme","prompt":[{"type":"text","type":"image","text":"heme edit"}]}',
+        ]:
+            self.raw('{"jsonrpc":"2.0","method":"session/prompt","id":3,"params":' + params + '}')
+            self.assertEqual(self.recv()["error"]["code"], -32600)
+        self.assertFalse(self.proof.exists())
+
     def test_grant(self):
         self.prompt()
         _, request = self.request()

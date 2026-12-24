@@ -4,18 +4,38 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.M
     let lines = std.io.StdinLineReader.new(std.io.Options.bounded(1048576))
     let session = Session {}
     while lines.next_line()? is .Some(line) {
-        let out = handle(mut session, line) ?? error_frame("null", -32600, "Invalid frame")
+        let out = handle(mut session, line) ?? invalid(mut session)
         if out != "" { std.sys.Stdio.write_out(out)? }
     }
 }
 
-priv fn unique(obj: std.json.Cursor) -> bool fails { std.json.Bad } {
-    let keys: Set<str> = Set.new()
-    let fields = obj
-    while fields.next_field()? is .Some(field) {
-        if !keys.insert(field.key_str()?) { return false }
+// Validate the entire frame before routing, including escaped names and
+// objects inside prompt arrays. Bound recursion independently of JSON size.
+priv fn unambiguous(value: std.json.Cursor, depth: u64) -> bool fails { std.json.Bad } {
+    if depth > 32 { return false }
+    let items = value
+    match value.kind()? {
+        .Object => {
+            let keys: Set<str> = Set.new()
+            while items.next_field()? is .Some(field) {
+                if !keys.insert(field.key_str()?) || !unambiguous(field.value, depth + 1)? { return false }
+            }
+        }
+        .Array => {
+            while items.next_elem()? is .Some(item) {
+                if !unambiguous(item, depth + 1)? { return false }
+            }
+        }
+        _ => {}
     }
     true
+}
+
+// Rejecting a frame must also revoke the pending continuation. Otherwise
+// an approval queued behind a malformed cancellation could still run it.
+priv fn invalid(mut s: Session) -> str {
+    if s.prompt_id != "" { return cancel(mut s) }
+    error_frame("null", -32600, "Invalid frame")
 }
 
 priv fn cancel(mut s: Session) -> str {
@@ -30,7 +50,6 @@ priv fn decision(mut s: Session, frame: std.json.Cursor, id: str) -> str needs {
     if frame.get_field("error")?.is_some() { return cancel(mut s) }
     let result = frame.field("result")?
     let choice = result.field("outcome")?
-    if !unique(result)? || !unique(choice)? { return cancel(mut s) }
     if choice.str_or("outcome", "")? != "selected" { return cancel(mut s) }
     let allow = choice.str_or("optionId", "")? == "allow_once"
     let ok = allow && (execute(s.tool) ?? false)
@@ -58,19 +77,23 @@ priv fn handle(mut s: Session, line: str) -> str needs { std.sys.Fs } fails { st
     let doc = std.json.Cursor.new(line)
     doc.skip_value()?
     let frame = std.json.Cursor.new(line)
-    if !doc.at_end() || !unique(frame)? || frame.str_or("jsonrpc", "")? != "2.0" {
-        return error_frame("null", -32600, "Invalid frame")
+    if !doc.at_end() || !unambiguous(frame, 0)? || frame.str_or("jsonrpc", "")? != "2.0" {
+        return invalid(mut s)
     }
     let method = frame.str_or("method", "")?
     let id = if frame.get_field("id")? is .Some(key) {
         if key.kind()? == std.json.Kind.Str { std.json.encode(key.as_str()?) } else { std.json.encode(key.as_u64()?) }
     } else { "" }
     if method == "" {
-        if frame.get_field("method")?.is_some() { return error_frame("null", -32600, "Empty method") }
+        if frame.get_field("method")?.is_some() || frame.get_field("params")?.is_some() { return invalid(mut s) }
         return decision(mut s, frame, id) ?? cancel(mut s)
     }
-    if method == "session/cancel" && frame.field("params")?.str_or("sessionId", "")? == "heme" {
-        return cancel(mut s)
+    if frame.get_field("result")?.is_some() || frame.get_field("error")?.is_some() { return invalid(mut s) }
+    if method == "session/cancel" {
+        let target = frame.field("params")?.field("sessionId")?.as_str()?
+        if target == "" { return invalid(mut s) }
+        if target == "heme" { return cancel(mut s) }
+        return ""
     }
     if id == "" { return "" }
     if method == "initialize" && !s.initialized {
