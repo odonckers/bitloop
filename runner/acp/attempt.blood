@@ -68,7 +68,15 @@ fn run_step(mut reader: Reader, mut p: Projection, id: u64) needs { std.sys.Stdi
   forward(mut p, mut history, move result.events)?
   let trace = runner.Attempt { events: move history, outcome: result.outcome.clone(), failure: result.failure.clone() }
   std.sys.Stdio.write_err_bytes(runner.jsonl(trace))?
-  let reason = if trace.failure != "" { "cancelled" } else { "end_turn" }
+  let reason = if trace.failure != "" {
+    let reasons = std.json.Cursor.new(trace.failure).field("reasons")?
+    let .Some(cause) = reasons.next_elem()? else { fail Invalid {} }
+    if cause.field("_tag")?.as_str()? != "Interrupt" { fail Invalid {} }
+    "cancelled"
+  } else {
+    if std.json.Cursor.new(trace.outcome).field("_tag")?.as_str()? != "Completed" { fail Invalid {} }
+    "end_turn"
+  }
   let counts = p.usage
   respond(id, "{\"stopReason\":\"$reason\"$counts,\"_meta\":{}}")?
 }

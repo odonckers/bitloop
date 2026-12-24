@@ -13,3 +13,14 @@ test "a cancelled outcome interrupts the suspended turn" {
   let line = r#"{"jsonrpc":"2.0","id":"per_read","result":{"outcome":{"outcome":"cancelled"}}}"#
   assert (decision(line, "per_read") ?? .Once) is .Cancel
 }
+
+test "ambiguous ACP replies cannot approve" {
+  let duplicate = r#"{"jsonrpc":"2.0","id":"per_read","result":{"outcome":{"outcome":"selected","optionId":"once","optionId":"reject"}}}"#
+  let result: Option<Decision> = try decision(duplicate, "per_read")
+  assert result.is_none()
+}
+
+test "an arbitrary first block cannot change the recorded request" {
+  let input = r#"{"prompt":[{"type":"text","text":"extra"},{"type":"text","text":"hello"}]}"#
+  assert !matches_prompt(std.json.Cursor.new(input), "hello")?
+}
