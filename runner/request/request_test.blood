@@ -36,3 +36,44 @@ test "refuses extra fields, duplicate keys and trailing values" {
   assert (baseSystem("", "[]", r#"[{"key":"a","text":"b","text":"c"}]"#) ?? "") == ""
   assert (baseSystem("", "[]", "[][]") ?? "") == ""
 }
+
+test "native read retains the page and truncation metadata" {
+  let exit = r#"{"_id":"Exit","_tag":"Success","value":{"output":{"type":"text","offset":2,"next":3,"content":"two"},"content":[{"type":"text","text":"Read file lines.txt, lines 2-2\n2: two\n[Output truncated. Continue reading with offset: 3]"}],"metadata":{"truncated":true}}}"#
+  assert executeTool(exit)? == exit
+}
+
+test "correction feedback stays a tool failure" {
+  let exit = r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Fail","error":{"_tag":"Tool.Error","message":"keep it","error":{"_tag":"Permission.CorrectedError","feedback":"keep it"}}}]}}"#
+  assert executeTool(exit)? == exit
+}
+
+test "a declined edit becomes an interaction failure" {
+  let exit = r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Die","defect":{"_tag":"Permission.DeclinedError"}}]}}"#
+  assert executeTool(exit)? == r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Fail","error":{"_tag":"Permission.DeclinedError"}}]}}"#
+}
+
+test "file snapshot preserves outputSchema and refuses an unadvertised edit" {
+  let call = r#"{"sessionID":"ses_reference","agent":"build","messageID":"msg_edit","call":{"type":"tool-call","id":"call_edit","name":"edit","input":{"path":"value.js","oldString":"1","newString":"2"}}}"#
+  let edit = fileDefinition("edit")?
+  let read = fileDefinition("read")?
+  assert toolRequest(call, "[$edit,$read]")?.ends_with("[\"edit\",$edit],[\"read\",$read]]}")
+  assert (toolRequest(call, "[$read]") ?? "") == ""
+  assert (toolRequest(call, "[$edit,$edit]") ?? "") == ""
+  assert (fileDefinition("execute") ?? "") == ""
+  assert (fileDefinition("shell") ?? "") == ""
+}
+
+test "native definitions cannot be relabeled or silently change their schema" {
+  let edit = fileDefinition("edit")?
+  let changed = edit.replace("oldString", "old")
+  assert (baseSystem("", "[$changed]", "[]") ?? "") == ""
+  let relabeled = edit.replace(r#""name":"edit""#, r#""name":"execute""#)
+  assert (baseSystem("", "[$relabeled]", "[]") ?? "") == ""
+}
+
+test "native result validation rejects media, invalid pages and non-object metadata" {
+  let page = r#"{"_id":"Exit","_tag":"Success","value":{"output":{"type":"text","offset":1,"content":"x"},"content":[{"type":"text","text":"x"}],"metadata":{}}}"#
+  assert (executeTool(page.replace("text", "media")) ?? "") == ""
+  assert (executeTool(page.replace("1", "0")) ?? "") == ""
+  assert (executeTool(page.replace("{}", "false")) ?? "") == ""
+}

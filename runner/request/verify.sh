@@ -6,7 +6,7 @@ heme=$(cd "$2" && pwd)
 work=$(mktemp -d "$PWD/request-check.XXXXXXXX")
 printf "Verification directory %s\n" "$work"
 pin=1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
-tapes=d362cc39e9054618e461de89175671d80e6c054f
+tapes=5b75f284d622fc70b12a3e6889317ff896b01575
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$pin"
 test -z "$(git -C "$source_dir" status --porcelain)"
 cmp "$source_dir/LICENSE" "$here/../LICENSE.opencode"
