@@ -175,6 +175,14 @@ Approved has four requests, 62 lines and 41,567 bytes. Rejected has one
 request, 20 lines and 10,878 bytes. The comparison reads the expected file
 only after the process terminates. The executable is test-only.
 
+The same command also pairs the pinned read and denied tapes in one
+rejected flow. A fresh upstream run supplies the expected bytes and a
+separate prompt supplies the runtime observations. The fixture starts
+with value 1 and checks that the denied edit leaves it unchanged. Only
+the tape whose decision reply is reject receives the owner fiber ID and
+coordinator interruptor. A successful earlier read must reach request two.
+Reverting the driver fix removes this regression check.
+
 A separate TestLLM run uses a different prompt and observes the initial
 instruction delta, the six non-history fields of the first prepared request
 and the Effect owner and cancelling fiber IDs. The probe forwards the
