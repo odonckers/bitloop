@@ -1,0 +1,39 @@
+namespace runner.usage
+
+test "absent usage has a complete zero record" {
+  assert record("null", "[]") == r#"{"tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}},"cost":0}"#
+}
+
+test "context shrink rounds reads first and bills original cache" {
+  let rates = r#"[{"input":1,"output":2,"cache":{"read":0.25,"write":4}}]"#
+  let usage = r#"{"cacheReadInputTokens":1,"cacheWriteInputTokens":1,"contextTokens":1}"#
+  assert record(usage, rates) == r#"{"tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":1,"write":0}},"cost":0.00000425}"#
+}
+
+test "highest strictly exceeded tier wins with stable ties" {
+  let rates = r#"[{"tier":{"type":"context","size":8},"input":5,"output":2,"cache":{"read":0.25,"write":4}},{"tier":{"type":"context","size":4},"input":3,"output":2,"cache":{"read":0.25,"write":4}},{"tier":{"type":"context","size":8},"input":9,"output":2,"cache":{"read":0.25,"write":4}}]"#
+  let usage = r#"{"nonCachedInputTokens":2,"outputTokens":5,"reasoningTokens":3,"cacheReadInputTokens":3,"cacheWriteInputTokens":3}"#
+  assert record(usage, rates) == r#"{"tokens":{"input":2,"output":2,"reasoning":3,"cache":{"read":3,"write":3}},"cost":0.00002875}"#
+  let grown = r#"{"nonCachedInputTokens":2,"outputTokens":5,"reasoningTokens":3,"cacheReadInputTokens":3,"cacheWriteInputTokens":3,"contextTokens":9}"#
+  assert record(grown, rates) == r#"{"tokens":{"input":3,"output":2,"reasoning":3,"cache":{"read":3,"write":3}},"cost":0.00003275}"#
+}
+
+test "provider zero overrides catalog and excess reasoning clamps visible output" {
+  let rates = r#"[{"input":1,"output":2,"cache":{"read":0.25,"write":4}}]"#
+  let usage = r#"{"outputTokens":1,"reasoningTokens":4,"cost":{"source":"provider","usd":0}}"#
+  assert record(usage, rates) == r#"{"tokens":{"input":0,"output":0,"reasoning":4,"cache":{"read":0,"write":0}},"cost":0}"#
+}
+
+test "sum serializes cost first with binary64 precision" {
+  let a = r#"{"tokens":{"input":1,"output":2,"reasoning":3,"cache":{"read":4,"write":5}},"cost":0.1}"#
+  let b = r#"{"tokens":{"input":2,"output":3,"reasoning":4,"cache":{"read":5,"write":6}},"cost":0.2}"#
+  assert add(a, b) == r#"{"cost":0.30000000000000004,"tokens":{"input":3,"output":5,"reasoning":7,"cache":{"read":9,"write":11}}}"#
+}
+
+test "catalog ignores estimates and switches notation below one millionth" {
+  let usage = r#"{"nonCachedInputTokens":1,"cost":{"source":"estimate","usd":99}}"#
+  let base = r#"[{"input":1,"output":2,"cache":{"read":0.25,"write":4}}]"#
+  let small = r#"[{"input":0.25,"output":2,"cache":{"read":0.25,"write":4}}]"#
+  assert record(usage, base) == r#"{"tokens":{"input":1,"output":0,"reasoning":0,"cache":{"read":0,"write":0}},"cost":0.000001}"#
+  assert record(usage, small) == r#"{"tokens":{"input":1,"output":0,"reasoning":0,"cache":{"read":0,"write":0}},"cost":2.5e-7}"#
+}
