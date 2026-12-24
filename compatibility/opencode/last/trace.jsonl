@@ -1,0 +1,13 @@
+{"publish":[{"type":"session.step.started","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","agent":"build","model":{"id":"test-model","providerID":"test"},"assistantMessageID":"msg_last","started":1700000000000}]}
+{"publish":[{"type":"session.step.first-token","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_last"}]}
+{"publish":[{"type":"session.text.started","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_last","ordinal":0}]}
+{"publish":[{"type":"session.text.delta","durability":"ephemeral"},{"sessionID":"ses_reference","assistantMessageID":"msg_last","ordinal":0,"delta":"Re"}]}
+{"publish":[{"type":"session.text.delta","durability":"ephemeral"},{"sessionID":"ses_reference","assistantMessageID":"msg_last","ordinal":0,"delta":"ading"}]}
+{"publish":[{"type":"session.text.ended","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_last","ordinal":0,"text":"Reading"}]}
+{"publish":[{"type":"session.tool.input.started","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_last","id":"call_last","name":"read"}]}
+{"publish":[{"type":"session.tool.input.ended","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_last","id":"call_last","text":""}]}
+{"publish":[{"type":"session.tool.called","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_last","id":"call_last","input":{"filePath":"value.js"},"executed":false}]}
+{"publish":[{"type":"session.step.streamed","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_last"}]}
+{"publish":[{"type":"session.tool.failed","durability":"durable","durable":{"aggregate":"sessionID","version":2}},{"sessionID":"ses_reference","assistantMessageID":"msg_last","id":"call_last","error":{"type":"tool.execution","message":"Tools are disabled on the last step."},"executed":false}]}
+{"publish":[{"type":"session.step.ended","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_last","finish":"tool-calls","tokens":{"input":10,"output":4,"reasoning":2,"cache":{"read":3,"write":2}},"cost":0}]}
+{"outcome":{"needsContinuation":false,"_tag":"Completed"}}

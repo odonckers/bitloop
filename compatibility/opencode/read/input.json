@@ -1,0 +1,76 @@
+{
+  "sessionID": "ses_reference",
+  "assistantMessageID": "msg_read",
+  "agent": "build",
+  "clock": 1700000000000,
+  "fiberId": 3,
+  "model": {
+    "id": "test-model",
+    "providerID": "test"
+  },
+  "cost": [],
+  "lastStep": false,
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Read value.js, change 1 to 2 and run bun test.js."
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "type": "text-start",
+      "id": "text_read"
+    },
+    {
+      "type": "text-delta",
+      "id": "text_read",
+      "text": "Re"
+    },
+    {
+      "type": "text-delta",
+      "id": "text_read",
+      "text": "ading"
+    },
+    {
+      "type": "text-end",
+      "id": "text_read"
+    },
+    {
+      "type": "tool-call",
+      "id": "call_read",
+      "name": "read",
+      "input": {
+        "filePath": "value.js"
+      }
+    },
+    {
+      "type": "finish",
+      "reason": "tool-calls",
+      "usage": {
+        "inputTokens": 15,
+        "outputTokens": 6,
+        "nonCachedInputTokens": 10,
+        "cacheReadInputTokens": 3,
+        "cacheWriteInputTokens": 2,
+        "reasoningTokens": 2
+      }
+    }
+  ],
+  "decision": {
+    "id": "per_read",
+    "reply": "once"
+  },
+  "toolResult": {
+    "content": [
+      {
+        "type": "text",
+        "text": "export default 1\n"
+      }
+    ]
+  }
+}
