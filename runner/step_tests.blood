@@ -13,3 +13,19 @@ test "last step cannot launch a local tool" {
     assert result.events[6].kind == "session.tool.failed"
     assert result.events[6].data.contains("Tools are disabled on the last step.")
 }
+
+test "retry callback shares one policy across attempts" {
+    let state = runner.retry.make()
+    let input = r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{"id":"f","providerID":"test"},"cost":[],"events":[],"streamFailure":{"_tag":"AI.Error","reason":{"_tag":"RateLimit","message":"busy"}},"retryPolicy":{"random":0.5}}"#
+    let first = attempt_with_policy(input, mut state)?
+    let second = attempt_with_policy(input, mut state)?
+    assert first.events.len() == 1 && first.events[0].kind == "session.step.started"
+    assert first.outcome == r#"{"error":{"type":"provider.rate-limit","message":"busy"},"decision":{"retry":true,"attempt":2,"delay":2000},"_tag":"Retry"}"#
+    assert second.outcome.contains(r#""attempt":3,"delay":4000"#)
+}
+
+test "overflow recovery takes precedence over retry and publishes nothing" {
+    let result = attempt(r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{"id":"f","providerID":"test"},"cost":[],"events":[],"streamFailure":{"_tag":"AI.Error","reason":{"_tag":"ContextOverflow","message":"full"}},"recoverOverflow":true,"retryPolicy":{}}"#)?
+    assert result.events.is_empty()
+    assert result.outcome == r#"{"_tag":"Compacted"}"#
+}

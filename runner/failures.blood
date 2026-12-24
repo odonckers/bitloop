@@ -14,14 +14,19 @@ priv fn retry_outcome(state: FailureState, fresh: bool) -> str {
     "{\"error\":${state.error},\"decision\":${state.retry}$extra,\"_tag\":\"Retry\"}"
 }
 
-priv fn failure_state(s: Step, tape: std.json.Cursor) -> FailureState fails { std.json.Bad, Unsupported } {
+priv fn failure_state(s: Step, tape: std.json.Cursor, mut policy: runner.retry.Policy) -> FailureState fails { std.json.Bad, Unsupported } {
     let state = FailureState {}
     let eligible = true
+    let proposed = true
+    let cause = ""
     if tape.opt_field("streamFailure")? is .Some(error) {
         if error.str_or("_tag", "")? != "AI.Error" { fail Unsupported { reason: "stream cause" } }
         let reason = error.field("reason")?
         let tag = reason.field("_tag")?.as_str()?
         if !s.output_started {
+            if (tag == "MediaLimit" || tag == "PayloadTooLarge") && tape.bool_or("recoverMedia", false)? {
+                return FailureState { recovery: r#"{"_tag":"TrimMedia"}"# }
+            }
             if (tag == "ContextOverflow" || tag == "PayloadTooLarge") && tape.bool_or("recoverOverflow", false)? {
                 return FailureState { recovery: r#"{"_tag":"Compacted"}"# }
             }
@@ -41,18 +46,34 @@ priv fn failure_state(s: Step, tape: std.json.Cursor) -> FailureState fails { st
             }
             _ => fail Unsupported { reason: tag.clone() }
         }
-        if reason.opt_field("body")?.is_some() || reason.opt_field("http")?.is_some() || reason.opt_field("retryAfterMs")?.is_some() {
+        if reason.opt_field("body")?.is_some() || reason.opt_field("http")?.is_some() {
             fail Unsupported { reason: "provider error metadata" }
         }
         state.error = session_error(kind, reason.field("message")?.as_str()?)
+        if reason.opt_u64("retryAfterMs")? is .Some(ms) {
+            let prefix = state.error[..state.error.len() - 1]
+            state.error = "$prefix,\"retryAfterMs\":$ms}"
+        }
         state.cause = compact(error)?
+        cause = state.cause.clone()
     } else if s.finish == "unknown" {
         state.error = session_error("provider.invalid-output", "The provider response ended with an unknown finish reason.")
+        cause = r#"{"reason":{"_tag":"Provider","problem":"incomplete-stream"}}"#
     } else if s.finish == "content-filter" {
         state.error = s.failure.clone()
+        cause = r#"{"reason":{"_tag":"ContentFilter"}}"#
+        proposed = false
     }
     if eligible && state.error != "" {
-        if tape.opt_field("retry")? is .Some(decision) {
+        if tape.opt_field("retryPolicy")? is .Some(options) {
+            if tape.opt_field("retry")?.is_some() { fail Unsupported { reason: "ambiguous retry callback" } }
+            let random = compact(options.field("random")?)?
+            let now = options.u64_or("now", s.started)?
+            let callback = "{\"cause\":$cause,\"retry\":$proposed,\"random\":$random,\"now\":$now}"
+            let proposal = runner.retry.policy(mut policy, callback)?
+            let decision = runner.retry.finish(proposal, optional(options, "hook", "")?)
+            if std.json.Cursor.new(decision).field("retry")?.as_bool()? { state.retry = move decision }
+        } else if tape.opt_field("retry")? is .Some(decision) {
             if decision.field("retry")?.as_bool()? { state.retry = compact(decision)? }
         }
     }

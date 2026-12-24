@@ -1,0 +1,114 @@
+// Run with Bun from the pinned fork's packages/core. This drives the real
+// attempt and retry effects. No session database, shell tools or provider.
+import { strict as assert } from "node:assert"
+import { spawnSync } from "node:child_process"
+import { AI, AIError } from "@opencode/ai/effect"
+import { Bus } from "./src/bus"
+import { SessionStep } from "./src/session/runner/step"
+import { SessionRunnerRetry } from "./src/session/runner/retry"
+import { Snapshot } from "./src/snapshot"
+import { ToolOutput } from "./src/tool-output"
+import { Clock, Effect, Exit, Random, Stream } from "effect"
+
+const id = "fragment"
+const text = [{ type: "text-start", id }, { type: "text-delta", id, text: "a" }]
+const call = { type: "tool-call", id: "call", name: "read", input: { path: "a" } }
+const start = { type: "tool-input-start", id: call.id, name: call.name }
+const partial = [start, { ...start, type: "tool-input-delta", text: '{"arg":' }]
+const finish = (reason) => ({ type: "finish", reason })
+const limited = new AIError.RateLimit({ message: "slow", retryAfterMs: 3333 })
+const overflow = new AIError.ContextOverflow({ message: "full" })
+const busy = new AIError.Provider({ message: "busy", problem: "internal" })
+const recover = new AIError.Network({ message: "offline", transport: "http", operation: "read", recovery: "retry-full" })
+const cases = {
+  "empty stop": { events: [finish("stop")] },
+  "output limit": { events: [...text, finish("length")] },
+  "trailing batch": { events: [...text, ...["b", "c"].map(t => ({ ...text[1], text: t })), finish("stop")] },
+  "reasoning only": { events: [{type:"reasoning-start", id}, {type:"reasoning-delta", id, text:"x"}, finish("stop")] },
+  "unknown finish": { events: [finish("unknown")] },
+  "content filter": { events: [...text, finish("content-filter")] },
+  "duplicate start": { events: [...partial, start] },
+  "incomplete arguments": { events: [...partial, finish("length")] },
+  "malformed arguments": { events: [{ ...start, type: "tool-input-error", raw: "bad" }, finish("stop")] },
+  "duplicate tool call": { events: [call, call] },
+  "hosted missing": { events: [{ ...call, providerExecuted: true }, finish("tool-calls")] },
+  "end tool": { events: [call, finish("tool-calls")], endsTurnTool: "read" },
+  "provider failure": { reason: busy },
+  "provider retry": { reason: busy, retryPolicy: { random: 0.5 } },
+  "rate limit floor": { reason: limited, retryPolicy: { random: 0 } },
+  "rate limit after output": { events: text, reason: limited, retryPolicy: { random: 0.2 } },
+  "veto": { reason: busy, retryPolicy: { random: 0.25, hook: { retry: false } } },
+  "context overflow": { reason: overflow },
+  "compaction": { reason: overflow, recoverOverflow: true },
+  "overflow after output": { events: text, reason: overflow, recoverOverflow: true },
+  "continuation failure": { reason: recover },
+  "stream interrupt": { events: text, streamInterrupted: true },
+}
+
+const model = { ref: { id: "fixture", providerID: "test" }, model: { api: {}, provider: "test" }, cost: [] }
+const sessionID = "ses_step"
+const assistantMessageID = "msg_step"
+const agent = "build"
+
+for (const [name, test] of Object.entries(cases)) {
+  const { events = [], reason, streamInterrupted, recoverOverflow, retryPolicy, endsTurnTool } = test
+  const rows = []
+  const bus = {
+    publish: ({ type, durability, durable }, data) => Effect.sync(() => {
+      rows.push(JSON.stringify({ publish: [{ type, durability, durable }, data] }))
+    }),
+  }
+  let stream = Stream.fromArray(events)
+  const streamFailure = reason && new AIError({ reason })
+  if (streamFailure) stream = Stream.concat(stream, Stream.fail(streamFailure))
+  if (streamInterrupted) stream = Stream.concat(stream, Stream.fromEffect(Effect.interrupt))
+  let toolResult
+  let fiberId
+  const program = Effect.gen(function* () {
+    fiberId = yield* Effect.fiberId
+    const attempts = yield* SessionStep.make
+    const retry = yield* SessionRunnerRetry.make(bus, sessionID)
+    return yield* attempts.attempt({
+      sessionID, assistantMessageID, agent, model, endsTurnTool,
+      isLocationClosed: () => false,
+      prepared: {
+        request: { model: model.model }, options: {},
+        executeTool: () => Effect.sync(() => toolResult = { content: [{ type: "text", text: "OK" }] }),
+      },
+      retry: (cause, error, proposed) => retryPolicy ? retry.decide({
+        cause, error, agent, model: model.ref, retry: proposed,
+        hook: event => Effect.sync(() => {
+          if (retryPolicy.hook) event.decision = retryPolicy.hook
+        }),
+      }) : Effect.succeed({ retry: false }),
+      recoverOverflow: Effect.succeed(!!recoverOverflow), recoverContinuation: true,
+      recoverSignature: Effect.succeed(false),
+    })
+  })
+  const clock = Object.create(Effect.runSync(Clock.Clock))
+  clock.currentTimeMillis = Effect.succeed(0)
+  const rng = Object.create(Effect.runSync(Random.Random))
+  rng.nextDoubleUnsafe = () => retryPolicy?.random ?? 0.5
+  const exit = await Effect.runPromiseExit(program.pipe(
+    Effect.provideService(Clock.Clock, clock),
+    Effect.provideService(Random.Random, rng),
+    Effect.provideService(Bus.Service, bus),
+    Effect.provideService(Snapshot.Service, { capture: () => Effect.void }),
+    Effect.provideService(ToolOutput.Service, { truncate: x => Effect.succeed(x) }),
+    Effect.provideService(AI.Service, { stream: () => stream }),
+  ))
+  rows.push(JSON.stringify(Exit.isSuccess(exit) ? { outcome: exit.value } : { failure: exit.cause }))
+  const input = JSON.stringify({
+    sessionID, assistantMessageID, agent, model: model.ref, clock: 0, cost: [], fiberId,
+    events, streamFailure, streamInterrupted, recoverContinuation: true, recoverOverflow,
+    retryPolicy, endsTurnTool, toolResult,
+  })
+  const result = spawnSync(process.env.RUNNER, [], { input, env: {}, timeout: 10000 })
+  assert.equal(result.status, 0, name + " " + result.stderr.toString())
+  const expected = Buffer.from(rows.join("\n") + "\n")
+  if (!result.stdout.equals(expected)) {
+    console.error(name, result.stdout.toString(), expected.toString())
+    process.exit(1)
+  }
+  console.log(name, expected.length)
+}

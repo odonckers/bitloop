@@ -3,6 +3,11 @@ namespace runner
 // SessionStep.make().attempt. The supplied stream and tool outcomes stand
 // in for the effects at the boundary. No input is interpreted as a command.
 pub fn attempt(input: str) -> Attempt fails { std.json.Bad, Unsupported } {
+    let policy = runner.retry.make()
+    attempt_with_policy(input, mut policy)?
+}
+
+pub fn attempt_with_policy(input: str, mut policy: runner.retry.Policy) -> Attempt fails { std.json.Bad, Unsupported } {
     let doc = std.json.Cursor.new(input)
     doc.skip_value()?
     if !doc.at_end() { fail Unsupported { reason: "more than one attempt" } }
@@ -47,12 +52,12 @@ pub fn attempt(input: str) -> Attempt fails { std.json.Bad, Unsupported } {
             let content = compact(result.field("content")?)?
             if content == "[]" { fail Unsupported { reason: "empty tool result" } }
             let extra = if result.opt_field("metadata")? is .Some(metadata) { ",\"metadata\":${compact(metadata)?}" } else { "" }
-            tool_success(mut s, i, content, extra)
+            tool_success(mut s, i, content, extra, "")
             if ends { ends_turn = true }
         }
     }
 
-    let provider = failure_state(s, tape)?
+    let provider = failure_state(s, tape, mut policy)?
     if provider.recovery != "" { return Attempt { events: move s.events, outcome: provider.recovery.clone() } }
     if provider.retry != "" && !s.output_started {
         start_assistant(mut s)

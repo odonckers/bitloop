@@ -35,11 +35,11 @@ priv fn fail_tool(mut s: Step, i: u64, error: str) {
     emit(mut s, "tool.failed", ",\"id\":$id,\"error\":$error,\"executed\":$executed")
 }
 
-priv fn tool_success(mut s: Step, i: u64, content: str, extra: str) {
+priv fn tool_success(mut s: Step, i: u64, content: str, metadata: str, native: str) {
     s.tools[i].settled = true
     let id = quote(s.tools[i].id)
     let executed = s.tools[i].hosted
-    emit(mut s, "tool.success", ",\"id\":$id,\"content\":$content,\"executed\":$executed$extra")
+    emit(mut s, "tool.success", ",\"id\":$id,\"content\":$content$metadata,\"executed\":$executed$native")
 }
 
 priv fn hosted_result(mut s: Step, i: u64, result: std.json.Cursor) fails { std.json.Bad } {
@@ -58,7 +58,7 @@ priv fn hosted_result(mut s: Step, i: u64, result: std.json.Cursor) fails { std.
         compact(value)?
     } else { "[{\"type\":\"text\",\"text\":${quote(rendered)}}]" }
     let extra = if tag == "json" && s.tools[i].hosted { ",\"native\":{\"$$opencodeJsonResult\":true}" } else { "" }
-    tool_success(mut s, i, content, extra)
+    tool_success(mut s, i, content, "", extra)
 }
 
 priv fn tool_event(mut s: Step, event: std.json.Cursor, tag: str, id: str) fails { std.json.Bad, Unsupported } {
