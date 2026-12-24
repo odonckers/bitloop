@@ -1,0 +1,146 @@
+namespace runner.tools
+
+pub service Files {
+  fn load(file: str) -> Option<str> fails { Unsupported, std.sys.IoError }
+  fn commit(file: str, text: str) fails { std.sys.IoError }
+}
+
+pub layer Local: Files needs { std.sys.Fs } {
+  fn load(file: str) -> Option<str> fails { Unsupported, std.sys.IoError } { loadFile(file)? }
+  fn commit(file: str, text: str) fails { std.sys.IoError } { std.sys.Fs.write_atomic(file, text)? }
+}
+
+fn loadFile(file: str) -> Option<str> needs { std.sys.Fs } fails { Unsupported, std.sys.IoError } {
+  let directory = std.path.parent(file) ?? fail Unsupported { reason: "root" }
+  check(std.sys.Fs.lstat(directory)?.kind == std.sys.FileKind.Dir, "directory root")?
+  let stat = try { std.sys.Fs.lstat(file)? } catch {
+    std.sys.IoError { kind: .NotFound, .. } => return .None
+    other => fail other
+  }
+  check(stat.kind == std.sys.FileKind.File && stat.nlink == 1, "single-link regular file")?
+  let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 51200)?
+  let text = bytes.to_str() ?? fail Unsupported { reason: "UTF-8" }
+  check(std.text.is_ascii(text) && !text.contains("\r") && !text.contains("\x00"), "ASCII LF text")?
+  .Some(move text)
+}
+
+fn linesOf(text: str) -> Vec<str> {
+  let lines = text.split("\n")
+  if !lines.is_empty() && lines[lines.len()-1].is_empty() { let _ = lines.pop() ?? "" }
+  move lines
+}
+
+fn read(call: Call, input: std.json.Cursor) -> str
+    needs { Files, Permission } fails { Unsupported, std.json.Bad, std.sys.IoError } {
+  if authorize(call, "read", "")? is .Some(error) { return error }
+  let .Some(text) = Files.load(call.file)? else { return failure("File not found: ${call.path}") }
+  let lines = linesOf(text)
+  let n = lines.len()
+  check(n <= 2000, "large file")?
+  let requested = input.u64_or("offset", 1)?
+  let limit = std.num.min(2000, input.u64_or("limit", 2000)?)
+  let paged = input.get_field("offset")?.is_some() || input.get_field("limit")?.is_some()
+  let tail = std.num.min(n, std.num.min(100, input.u64_or("limit", 100)?))
+  let start = if requested > n { n + 1 - tail } else { requested }
+  let end = std.num.min(n, start + limit - 1)
+  let visible = lines.slice(start - 1, end)
+  let content = if paged { std.text.join(visible, "\n") } else { text.clone() }
+  let range = if n == 0 { "0 lines" } else { "lines $start-$end" }
+  let report = "Read file ${call.path}, $range"
+  if requested > start {
+    let unit = if n == 1 { "line" } else { "lines" }
+    report.push(" (offset $requested is past the end; the file has $n $unit)")
+  }
+  for i in 0..visible.len() { report.push("\n${start+i}: ${visible[i]}") }
+  let next = ""
+  if end < n {
+    next = ",\"next\":${end+1}"
+    report.push("\n[Output truncated. Continue reading with offset: ${end+1}]")
+  }
+  let output = "{\"type\":\"text\",\"offset\":$start$next,\"content\":${q(content)}}"
+  success(output, report, "{\"truncated\":${end < n}}")
+}
+
+// One changed physical line and diff's four context lines on each side.
+fn preview(path: str, source: str, replaced: str) -> str fails { Unsupported } {
+  let before = linesOf(source)
+  let after = linesOf(replaced)
+  check(before.len() == after.len() && source.ends_with("\n") == replaced.ends_with("\n"), "line endings")?
+  let changed = before.len()
+  for i in 0..before.len() {
+    if before[i] != after[i] {
+      check(changed == before.len(), "multi-line diff")?
+      changed = i
+    }
+  }
+  check(changed < before.len(), "unchanged")?
+  let first = if changed > 4 { changed - 4 } else { 0 }
+  let last = std.num.min(changed + 5, before.len())
+  let range = "${first+1},${last-first}"
+  let patch = "Index: $path\n===================================================================\n--- $path\n+++ $path\n@@ -$range +$range @@\n"
+  for i in first..last {
+    let marker = if i + 1 == before.len() && !source.ends_with("\n") { "\\ No newline at end of file\n" } else { "" }
+    if i == changed { patch.push("-${before[i]}\n$marker+${after[i]}\n$marker") }
+    else { patch.push(" ${before[i]}\n$marker") }
+  }
+  let diff = "{\"file\":${q(path)},\"patch\":${q(patch)},\"status\":\"modified\",\"additions\":1,\"deletions\":1}"
+  "{\"files\":[$diff]}"
+}
+
+fn trimEnd(text: str) -> str {
+  let end = text.len()
+  while end > 0 {
+    let c = text.byte(end-1)
+    if c != 32 && (c < 9 || c > 13) { break }
+    end = end - 1
+  }
+  text[0..end].clone()
+}
+
+fn edit(call: Call, input: std.json.Cursor) -> str
+    needs { Files, Permission } fails { Unsupported, std.json.Bad, std.sys.IoError } {
+  let old = string(input, "oldString")?
+  let replacement = string(input, "newString")?
+  let all = input.bool_or("replaceAll", false)?
+  if old == replacement { return failure("No changes to apply: oldString and newString are identical.") }
+  if old.is_empty() { return failure("oldString must not be empty. Use write to create or overwrite a file.") }
+  check(std.text.is_ascii(old) && std.text.is_ascii(replacement) && !old.contains("\n") && !replacement.contains("\n")
+    && !old.contains("\r") && !replacement.contains("\r") && !replacement.contains("\x00"), "single-line edit")?
+  let .Some(source) = Files.load(call.file)? else { return failure("File not found: ${call.path}") }
+  let count = source.split(old).len() - 1
+  let search = old.clone()
+  if count == 0 {
+    // The final matching tier compares whole lines with trailing whitespace removed.
+    let wanted = trimEnd(old)
+    for line in linesOf(source) {
+      if trimEnd(line) == wanted {
+        count = count + 1
+        search = line.clone()
+      }
+    }
+    if count > 0 {
+      check(!search.is_empty() && source.split(search).len() - 1 == count, "ambiguous whitespace match")?
+    }
+  }
+  let valid = count > 0 && (count == 1 || all)
+  if valid {
+    check(replacement.len() <= 51200 && source.len() - count * search.len() + count * replacement.len() <= 51200, "edit size")?
+  }
+  let replaced = if valid { source.replace(search, replacement) } else { "" }
+  let metadata = if valid { preview(call.path, source, replaced)? } else { "" }
+  if authorize(call, "edit", metadata)? is .Some(error) { return error }
+  if count == 0 {
+    check(!Permission.allows(assertion(call, "read", ""), call.options)?, "readable miss hint")?
+    return failure("Could not find oldString in ${call.path}. It must match exactly, including whitespace and indentation.")
+  }
+  if count > 1 && !all {
+    return failure("Found $count matches for oldString, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.")
+  }
+  // The caller serializes this root. Do not overwrite a change made while permission was pending.
+  let .Some(current) = Files.load(call.file)? else { fail Unsupported { reason: "removed during approval" } }
+  check(current == source, "changed during approval")?
+  Files.commit(call.file, replaced)?
+  let plural = if count == 1 { "" } else { "s" }
+  let output = "Edited ${call.path} ($count replacement$plural)"
+  success(q(output), output, metadata)
+}

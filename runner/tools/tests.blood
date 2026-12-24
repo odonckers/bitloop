@@ -1,0 +1,49 @@
+namespace runner.tools
+
+layer NoFiles: Files {
+  fn load(file: str) -> Option<str> fails { Unsupported } { fail Unsupported { reason: "unexpected access" } }
+  fn commit(file: str, text: str) { assert false }
+}
+
+layer NoDecision: Permission {
+  fn assert_permission(input: str, options: str) -> str fails { Unsupported } {
+    fail Unsupported { reason: "unexpected permission" }
+  }
+  fn allows(input: str, options: str) -> bool fails { Unsupported } {
+    fail Unsupported { reason: "unexpected read check" }
+  }
+}
+
+test "reject identical edits before permission or file access" {
+  provide { NoFiles, NoDecision } {
+    let args = r#"{"sessionID":"ses_reference","agent":"build","messageID":"msg_6","call":{"type":"tool-call","id":"call_6","name":"edit","input":{"path":"value.js","oldString":"2","newString":"2"}},"definitions":[["edit",{"type":"tool","name":"edit"}]]}"#
+    assert execute("/root", args)? == r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Fail","error":{"_tag":"Tool.Error","message":"No changes to apply: oldString and newString are identical."}}]}}"#
+  }
+}
+
+test "invalid read arguments produce the registry error before permission" {
+  provide { NoFiles, NoDecision } {
+    let args = r#"{"sessionID":"ses_reference","agent":"build","messageID":"msg_7","call":{"type":"tool-call","id":"call_7","name":"read","input":{}},"definitions":[["read",{"type":"tool","name":"read"}]]}"#
+    assert execute("/root", args)?.contains(r#"Invalid arguments for tool \"read\":\n- path: Missing key\n\nArguments provided:\n{}\n\nUpdate the arguments and call the tool again."#)
+  }
+}
+
+test "an unavailable registered tool never accesses a file" {
+  provide { NoFiles, NoDecision } {
+    let args = r#"{"sessionID":"ses_reference","agent":"build","messageID":"msg_1","call":{"type":"tool-call","id":"call_1","name":"read","input":{"path":"value.js"}},"definitions":[]}"#
+    assert execute("/root", args)?.contains("Tool is not available for this request: read")
+  }
+}
+
+test "refuse traversal, absolute names and nested files before a host operation" {
+  provide { NoFiles, NoDecision } {
+    for path in ["../other", "/other", "nested/file", "..", ".", "machine:file", "a\\b", ""] {
+      let args = r#"{"sessionID":"ses_reference","agent":"build","messageID":"msg_1","call":{"type":"tool-call","id":"call_1","name":"read","input":{"path":PATH}},"definitions":[["read",{"type":"tool","name":"read"}]]}"#
+      let error = try { execute("/root", args.replace("PATH", std.json.encode(path)))? } catch {
+        Unsupported { reason } => reason
+        _ => ?
+      }
+      assert error == "confined path"
+    }
+  }
+}
