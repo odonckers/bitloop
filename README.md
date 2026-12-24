@@ -1,43 +1,57 @@
 # Heme
 
-[Heme](https://github.com/odonckers/heme) is the new name of the bitloop repository. The [current release](https://github.com/odonckers/heme/releases/tag/v0.3.0) provides the Rust libraries [`botd-loop`](https://crates.io/crates/botd-loop) and [`botd-loop-tools`](https://crates.io/crates/botd-loop-tools). Keep using those crate names and the Swift product `BotdLoop`.
+Heme is an experimental Blood port of [OpenCode’s agent loop](https://github.com/odonckers/opencode). It aims to preserve how OpenCode handles model requests, tool calls and retries. [botd](https://github.com/odonckers/botd) will supervise [the Heme worker](https://github.com/odonckers/botd/issues/193) and own scheduling, grants, decisions and durable history.
 
-Today [botd](https://github.com/odonckers/botd) links the Rust loop. It sends a conversation to a model with your key, streams the reply and asks your program to run tools until the model answers.
-
-The [planned Blood package and executable](https://github.com/odonckers/botd/issues/193) will be called `heme`. botd will supervise the worker and own scheduling, grants and history. [odonckers/opencode](https://github.com/odonckers/opencode) is the compatibility reference for the port. Until the worker qualifies, the Rust loop remains the fallback.
-
-| Crate | What it is |
-| --- | --- |
-| [`botd-loop`](crates/botd-loop) | The loop, model providers, and conversations kept as JSONL files |
-| [`botd-loop-tools`](crates/botd-loop-tools) | Workspace tools for the loop (read, grep, find, ls, edit, write, fetch) with their guards |
-| [`botd-loop-ffi`](crates/botd-loop-ffi) | The loop for Swift and other languages through UniFFI, and the Swift package `BotdLoop` (`Package.swift`) |
+**botd still uses the released Rust loop.** This repository was formerly called `bitloop`.
 
 ## Use the Rust loop
 
-Add the published crates to your Rust project. Only add the second crate if you need workspace tools.
+With Rust 1.99 or later, add [`botd-loop`](crates/botd-loop/src/lib.rs) to your Rust project. Add [`botd-loop-tools`](crates/botd-loop-tools/src/lib.rs) only if you need workspace tools such as file reads and edits.
 
 ```sh
 cargo add botd-loop@0.3
 cargo add botd-loop-tools@0.3
 ```
 
-Implement `Host` to pick the model, run each tool call and see what the turn does, then call `run_turn` with a `Conversation` and a `Provider`. `crates/botd-loop/tests/turn.rs` runs a whole turn with no botd code.
+Implement `Host` to choose the model, handle tool calls and receive events. The [turn example](crates/botd-loop/tests/turn.rs) calls `run_turn` with a local test server.
 
-An iPhone or Mac app links the Swift package `BotdLoop`; [crates/botd-loop-ffi/README.md](crates/botd-loop-ffi/README.md) shows how.
+For iOS or macOS, use the [`botd-loop-ffi` build guide](crates/botd-loop-ffi/README.md#build). Build `BotdLoopFFI` locally on macOS and link `BotdLoop` in Xcode. [Release v0.3.0](https://github.com/odonckers/heme/releases/tag/v0.3.0) has no prebuilt XCFramework.
 
 ## Conversations
 
-Each conversation is a plain JSONL file that a person can read and any program can carry on, roll back or fork. [docs/conversation.md](docs/conversation.md) specifies the format.
+The Rust loop stores each conversation in a JSONL file. See the [file format](docs/conversation.md) to resume, roll back or fork a conversation.
+
+## Replay the Blood experiment
+
+[PR #8](https://github.com/odonckers/heme/pull/8) captures six attempts and two turns from the [pinned OpenCode runner](https://github.com/odonckers/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac/packages/core/src/session/runner). [PR #9](https://github.com/odonckers/heme/pull/9) replays the recordings in Blood and compares all six attempts and selected events from both turns byte for byte. Live provider access, permission enforcement and supervision still need separate verification.
+
+From a Heme clone on Linux, run the comparison with Blood 0.0.22, Clang 16+, Python 3 and tar. The files go into a temporary directory. No provider key is needed.
+
+```sh
+(
+set -eu
+reference=5b75f284d622fc70b12a3e6889317ff896b01575
+runner=e5ebda6b7ab0c26f41858982d0514e4e99525de1
+git fetch https://github.com/odonckers/heme.git "$reference" "$runner"
+lab=$(mktemp -d)
+git archive "$reference" compatibility/opencode | tar xf - -C "$lab"
+git archive "$runner" runner | tar xf - -C "$lab"
+cd "$lab/runner"
+python3 ../compatibility/opencode/verify.py
+blood check
+blood test --engine vm
+blood build -o ../replay
+python3 compare.py ../replay ../compatibility/opencode
+)
+```
+
+See the [capture guide](https://github.com/odonckers/heme/blob/5b75f284d622fc70b12a3e6889317ff896b01575/compatibility/opencode/README.md) to regenerate the recordings. The [port guide](https://github.com/odonckers/heme/blob/e5ebda6b7ab0c26f41858982d0514e4e99525de1/runner/README.md) lists the supported cases. The port retains [OpenCode's MIT notice](https://github.com/odonckers/heme/blob/e5ebda6b7ab0c26f41858982d0514e4e99525de1/runner/LICENSE.opencode).
 
 ## Develop
 
-Build and test from a clean checkout with rustup installed. No sibling repositories or Blood compiler are needed.
+With rustup installed, run the Rust checks from the repository root. See [AGENTS.md](AGENTS.md) for the remaining checks.
 
 ```sh
-git clone https://github.com/odonckers/heme.git
-cd heme
 cargo build --workspace --locked
 cargo test --workspace --locked
 ```
-
-See [AGENTS.md](AGENTS.md) for the remaining checks. Commits follow Conventional Commits.
