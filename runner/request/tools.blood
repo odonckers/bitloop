@@ -96,6 +96,14 @@ fn normalizedResult(result: std.json.Cursor) fails { std.json.Bad, Unsupported }
   metadata(result)?
   let .Some(output) = result.get_field("output")? else { return }
   if output.kind()? == std.json.Kind.Str { return }
+  if output.get_field("exitCode")?.is_some() {
+    fields(output, ["exitCode", "truncated", "wallTimeSeconds", "output"])?
+    let _ = output.field("exitCode")?.as_i64()?
+    let _ = output.field("wallTimeSeconds")?.as_f64()?
+    let _ = string(output, "output")?
+    require(!output.field("truncated")?.as_bool()?, "shell truncation")?
+    return
+  }
   fields(output, ["type", "offset", "next", "content"])?
   require(string(output, "type")? == "text", "file output")?
   require(output.field("offset")?.as_u64()? > 0, "read offset")?

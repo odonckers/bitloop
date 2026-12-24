@@ -27,10 +27,12 @@ priv fn projectContinuation(mut s: Session, assistant: str, first: u64, end: u64
       let content = data.field("content")?
       let .Some(part) = content.next_elem()? else { fail InvalidRecording { reason: "empty tool content" } }
       let value = jsonField(part, "text")?
-      if part.field("type")?.as_str()? != "text" || content.next_elem()?.is_some() {
-        fail InvalidRecording { reason: "unsupported tool content" }
-      }
+      if part.field("type")?.as_str()? != "text" { fail InvalidRecording { reason: "unsupported tool content" } }
       let text = "{\"type\":\"text\",\"value\":$value}"
+      if content.next_elem()?.is_some() {
+        let parts = jsonField(data, "content")?
+        text = "{\"type\":\"content\",\"value\":$parts}"
+      }
       result = "{\"type\":\"tool-result\",\"id\":$call,\"name\":$name,\"result\":$text,\"providerExecuted\":false}"
     } else if event.kind == "session.tool.failed" {
       if call != jsonField(data, "id")? { fail InvalidRecording { reason: "tool failure mismatch" } }

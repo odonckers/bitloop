@@ -94,3 +94,41 @@ test "native edit is declined once outside the fixture permission path" {
     for event in turn.session.replay.events { assert !event.kind.starts_with("permission.") }
   }
 }
+
+layer AllowOnce: runner.tools.native.Host {
+  fn request_id() -> str { "per_shell" }
+  fn publish(event: str) { assert event.contains("per_shell") }
+  fn wait(id: str) -> Option<str> {
+    assert id == "per_shell"
+    .Some(r#"{"requestID":"per_shell","reply":"once"}"#)
+  }
+}
+
+layer FailedCommand: runner.tools.native.Command {
+  fn run(root: str, command: str) -> std.sys.Output {
+    assert command == "false"
+    std.sys.Output { status: .Code(1), stdout: "", stderr: "", timed_out: false, elapsed_ms: 37 }
+  }
+}
+
+test "carry both parts of a foreground nonzero exit into the next request" {
+  provide { AllowOnce, FailedCommand } {
+    let turn = fresh()?
+    let config = settings()
+    let defs = r#"[{"type":"tool","name":"shell","description":"shell","inputSchema":{"type":"object"}}]"#
+    let host = "${config[..config.len()-1]},\"tools\":{\"definitions\":$defs}}"
+    let call = runner.outer.nextPrimary(mut turn.session, host, .None)?
+    let stream = runner.provider.start(header(), call)?
+    runner.feed(mut stream, r#"{"type":"tool-call","id":"c","name":"shell","input":{"command":"false"}}"#)?
+    runner.feed(mut stream, r#"{"type":"finish","reason":"tool-calls"}"#)?
+    let .Some(snapshot) = runner.deferredRequest(stream, host)? else { assert false; return }
+    runner.beginExecution(mut stream)?
+    let policy = runner.permission.ToolPolicy { root: "/project", rules: "[]" }
+    let exit = runner.tools.shell(policy, snapshot)?
+    assert exit.contains("Exit code: 1")
+    let result = runner.endExecution(mut stream, exit, 77, mut turn.session.policy)?
+    runner.outer.acceptSettled(mut turn.session, runner.outer.Tape { input: header() }, move result, .None)?
+    let next = runner.outer.nextPrimary(mut turn.session, host, .None)?
+    assert next.request.contains(r#""result":{"type":"content","value":[{"type":"text","text":"(no output)"},{"type":"text","text":"Exit code: 1"}]}"#)
+  }
+}
