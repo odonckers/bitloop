@@ -44,18 +44,27 @@ def probe(oracle, source, target):
     subprocess.run(["bash", oracle / "capture.sh", source, target], check=True)
 
 
-def read_then_deny(oracle, source, work):
-    """Run the same session scenario with a successful tool before the rejection."""
-    mixed = work / "mixed"
+def extra_case(oracle, source, work, flow, names):
+    """Run a fresh upstream scenario and an independent input probe."""
+    mixed = work / flow
     mixed.mkdir()
-    for name in ("read", "denied"):
+    for name in names:
         shutil.copytree(oracle / name, mixed / name)
+    if flow == "reasoning":
+        path = mixed / "stop/input.json"
+        tape = json.loads(path.read_bytes())
+        tape["events"][:0] = [
+            {"type": "reasoning-start", "id": "r"},
+            {"type": "reasoning-delta", "id": "r", "text": "Synthetic test."},
+            {"type": "reasoning-end", "id": "r"},
+        ]
+        path.write_text(json.dumps(tape))
     for name in ("permissions.mjs", "fixture.py"):
         shutil.copy(oracle / name, mixed)
     turn = (oracle / "turn.ts").read_text()
     original = 'const names = FLOW === "approved" ? ["read", "edit", "test", "stop"] : ["denied"]'
     assert original in turn
-    turn = turn.replace(original, 'const names = ["read", "denied"]')
+    turn = turn.replace(original, "const names = " + json.dumps(names))
     (mixed / "turn.ts").write_text(turn)
     for label in ("expected", "observed"):
         root = mixed / label
@@ -65,14 +74,14 @@ def read_then_deny(oracle, source, work):
         repo.mkdir()
         subprocess.run(["git", "init", "-q", repo], check=True)
         (repo / "value.js").write_text("export default 1\n")
-        for name in ("read", "denied"):
+        for name in names:
             shutil.copytree(mixed / name, root / name)
         shutil.copy(mixed / "permissions.mjs", core)
         if label == "observed":
             instrument(mixed / "turn.ts")
         subprocess.run([sys.executable, mixed / "fixture.py", root], cwd=source / "packages/core", check=True)
         env = dict(PATH=os.environ["PATH"], HOME=str(root), TMPDIR=str(root), OUT=str(root),
-                   REPO=str(repo), FLOW="rejected")
+                   REPO=str(repo), FLOW=flow)
         subprocess.run(["bun", "test", "--timeout", "30000", core / "test/turn.test.ts"],
                        env=env, cwd=source / "packages/core", check=True)
         assert (repo / "value.js").read_text() == "export default 1\n"
@@ -117,6 +126,14 @@ def drive(binary, oracle, observations, flow, names):
             if proc.poll() is None:
                 proc.kill()
     expected = (oracle / f"{flow}.jsonl").read_bytes()
+    if flow == "reasoning":
+        # packages/schema/src/session-event.ts:446–482 at the pinned OpenCode revision.
+        definitions = [row["publish"][0] for row in map(json.loads, actual.splitlines()) if "publish" in row]
+        assert [(d["type"], d["durability"]) for d in definitions if d["type"].startswith("session.reasoning.")] == [
+            ("session.reasoning.started", "durable"),
+            ("session.reasoning.delta", "ephemeral"),
+            ("session.reasoning.ended", "durable"),
+        ]
     if actual != expected:
         pos = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b), min(len(actual), len(expected)))
         raise ValueError(f"{flow} byte {pos}: {actual[pos:pos+100]!r} != {expected[pos:pos+100]!r}")
@@ -140,7 +157,8 @@ if __name__ == "__main__":
         export(work, TURNS, "compatibility/opencode")
         oracle = work / "compatibility/opencode"
         assert (source / "LICENSE").read_bytes() == (oracle / "LICENSE.opencode").read_bytes()
-        expected, observed = read_then_deny(oracle, source, work)
+        cases = [("rejected", ["read", "denied"]), ("reasoning", ["stop"])]
+        extra = [(extra_case(oracle, source, work, flow, names), flow, names) for flow, names in cases]
         probe(oracle, source, work / "observations")
         package = work / "runner"
         for file in HERE.parent.rglob("*.blood"):
@@ -154,4 +172,5 @@ if __name__ == "__main__":
         subprocess.run(["blood", "build", "runner.outer.main", "-o", binary], check=True, cwd=package)
         drive(binary, oracle, work / "observations", "approved", ["read", "edit", "test", "stop"])
         drive(binary, oracle, work / "observations", "rejected", ["denied"])
-        drive(binary, expected, observed, "rejected", ["read", "denied"])
+        for (expected, observed), flow, names in extra:
+            drive(binary, expected, observed, flow, names)

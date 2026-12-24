@@ -13,7 +13,8 @@ priv fn receive() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Ma
 priv fn busLine(event: runner.Publication) -> str {
   let kind = event.kind
   let definition = "{\"type\":\"$kind\",\"durability\":"
-  if kind == "session.usage.updated" || kind == "session.text.delta" || kind.starts_with("permission.") {
+  if kind == "session.usage.updated" || kind == "session.text.delta" ||
+      kind == "session.reasoning.delta" || kind.starts_with("permission.") {
     definition.push("\"ephemeral\"}")
   } else {
     let second = kind == "session.instructions.updated" || kind == "session.tool.success" || kind == "session.tool.failed"
