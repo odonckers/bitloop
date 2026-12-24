@@ -159,3 +159,24 @@ pub fn acceptSettled(mut s: Session, tape: Tape, move result: runner.Attempt, in
   }
   s.replay.decisions.push(move decision)
 }
+
+/// Bind the session projection before opening an AI stream. The host supplies
+/// resolved settings, never messages or serialized credentials.
+pub fn nextPrimary(mut s: Session, settings: str, context: Option<u64>) -> runner.provider.Prepared
+    fails { std.json.Bad, std.Malformed, InvalidRecording, runner.Unsupported, runner.request.Unsupported } {
+  if s.waiting || !s.exit.is_empty() { fail InvalidRecording { reason: "request out of order" } }
+  let config = std.json.Cursor.new(settings)
+  config.skip_value()?
+  if !config.at_end() || !settings.ends_with("}") { fail InvalidRecording { reason: "request settings" } }
+  let doc = std.json.Cursor.new(settings)
+  if doc.field("session")?.field("id")?.as_str()? != s.id {
+    fail InvalidRecording { reason: "session mismatch" }
+  }
+  if doc.get_field("messages")?.is_some() { fail InvalidRecording { reason: "history is session-owned" } }
+  let input = "${settings[..settings.len()-1]},\"messages\":[${std.text.join(s.messages, ",")}]}"
+  let call = runner.provider.prepared(runner.request.primary(input)?, context)?
+  s.model = jsonField(std.json.Cursor.new(call.request), "model")?
+  s.first = s.replay.events.len()
+  s.waiting = true
+  move call
+}

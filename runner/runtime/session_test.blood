@@ -1,0 +1,74 @@
+namespace runner.runtime
+
+fn settings() -> str {
+  r#"{"session":{"id":"ses_live","projectID":"p"},"agent":"build","model":{"model":{"kind":"language","id":"local","provider":"local","api":{"name":"chat-completions","kind":"language","baseURL":"http://127.0.0.1:9009/v1","metadataKey":"openai","nativeKeys":[]},"auth":{"type":"none"}},"ref":{"id":"local","providerID":"local"},"capabilities":{"tools":true,"input":["text"],"output":["text"]},"cost":[],"limit":{"context":4096,"output":512}},"system":[]}"#
+}
+
+test "prepare a host resolved chat model with live user content" {
+  let config = settings()
+  let input = "${config[..config.len()-1]},\"messages\":[{\"id\":\"msg_u\",\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"雪\"}]}]}"
+  assert (runner.request.prepare("primary", input) ?? "") == ""
+  let raw = runner.request.primary(input)?
+  assert raw.contains("\"maxTokens\":512")
+  assert raw.contains("雪")
+}
+
+fn header() -> str {
+  r#"{"sessionID":"ses_live","assistantMessageID":"msg_a","agent":"build","clock":0,"model":{"id":"local","providerID":"local"},"cost":[],"lastStep":false}"#
+}
+
+layer Sink: runner.provider.Publications {
+  fn publish(row: runner.Publication) {
+    assert row.data.contains("ses_live")
+  }
+}
+
+layer Local: runner.provider.AI {
+  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 {
+    assert request.contains(r#""messages":[{"id":"msg_u","role":"user","content":[{"type":"text","text":"雪\n\"quoted\""}]}]"#)
+    assert (options ?? "") == "{}"
+    context ?? 0
+  }
+  fn pull(mut handle: u64) -> runner.provider.Read fails { runner.Unsupported } {
+    handle += 1
+    match handle {
+      1 => .Event(r#"{"type":"text-start","id":"text-0"}"#)
+      2 => .Event(r#"{"type":"text-delta","id":"text-0","text":"answer"}"#)
+      3 => .Event(r#"{"type":"text-end","id":"text-0"}"#)
+      4 => .Event(r#"{"type":"finish","reason":"stop"}"#)
+      5 => .Eof
+      11 => .Interrupted(77)
+      _ => fail runner.Unsupported { reason: "read past terminal" }
+    }
+  }
+  fn close(handle: u64) { assert handle == 5 || handle == 11 }
+}
+
+fn fresh() -> Turn fails { std.json.Bad, runner.outer.InvalidRecording } {
+  Turn { session: runner.outer.admit("ses_live", "msg_u", "雪\n\"quoted\"", "1970-01-01T00:00:00.000Z", "{}")? }
+}
+
+test "stream a primary request and settle exactly once" {
+  provide { Local, Sink } {
+    let turn = fresh()?
+    let pending = consume(mut turn, settings(), header(), .None)?
+    assert pending.terminal is .Eof
+    assert turn.session.replay.events.len() > 3
+    let result = runner.provider.complete(mut pending.stream, pending.terminal, .None, mut turn.session.policy)?
+    settle(mut turn, pending.header, move result, .None, .None)?
+    assert turn.session.exit.contains("\"_tag\":\"Success\"")
+    assert turn.session.replay.decisions.len() == 1
+    assert turn.sent == turn.session.replay.events.len()
+  }
+}
+
+test "interrupt before snapshot stays a failure and closes the handle" {
+  provide { Local, Sink } {
+    let turn = fresh()?
+    let pending = consume(mut turn, settings(), header(), .Some(10))?
+    let result = runner.provider.complete(mut pending.stream, pending.terminal, .Some(false), mut turn.session.policy)?
+    settle(mut turn, pending.header, move result, .None, .None)?
+    assert turn.session.exit == r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Interrupt","fiberId":77}]}}"#
+    assert turn.sent == 3
+  }
+}
