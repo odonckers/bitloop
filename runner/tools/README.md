@@ -120,7 +120,7 @@ boundary on both sides. TestLLM supplies the recorded stream. The fixed
 clock and stream barrier follow the tape. Formatting, instruction discovery,
 step snapshots, output truncation and publication delivery are test boundaries.
 
-### Verified results
+### Isolated snapshot results
 
 - 36 VM tests across the combined package, including four new tool tests.
 - 36 direct comparisons, 30 permission operations and 52 permission
@@ -135,12 +135,7 @@ step snapshots, output truncation and publication delivery are test boundaries.
 
 ## Remaining qualification
 
-- The pinned Blood request module rejects native outputSchema and rich
-  result fields. The pinned Blood permission module rejects save, metadata
-  and aliases. Both compile alongside this port. The combined exercise uses
-  upstream request and permission services. Extend the Blood modules and
-  verify botd decision delivery before connecting them. Never drop fields
-  to fit an older boundary.
+- The integrated check in `bash runner/tools/verify-integrated.sh "$OPENCODE"` uses the current package. It stages the request, permission and file binaries in a disposable home. The pinned reference checkout, if separate, can be passed as the second argument. The native values are compared before being forwarded. The real SessionStep orchestrates this test. Verify live botd decision delivery and supervised filesystem effects separately.
 - Qualify the full Blood session loop, parallel scheduling within a turn,
   locks, cancellation during writes, saved grants, retries and recovery.
 - Qualify non-ASCII, CRLF, BOM, media, directories, path recovery and name

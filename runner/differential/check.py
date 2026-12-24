@@ -84,7 +84,7 @@ def prepare(source, work, session=False):
         files.extend(["turn.ts", "fixture.py", "stop/input.json"])
     for file in files:
         data = subprocess.check_output(
-            ["git", "show", f"{REFERENCE}:compatibility/opencode/{file}"], cwd=HERE)
+            ["git", "show", f"{REFERENCE}:compatibility/opencode/{file}"], cwd=os.getenv("HEME_REFERENCE", HERE))
         dest = target / file
         dest.parent.mkdir(exist_ok=True)
         dest.write_bytes(data)

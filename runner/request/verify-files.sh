@@ -18,21 +18,7 @@ export HOME="$lab/home" TMPDIR="$lab/home"
 cp "$here"/*.blood "$lab/runner/request/"
 cd "$lab/runner"
 cp tools/driver.blood.in tools/driver.blood
-cat > request/compare.blood <<'BLOOD'
-namespace runner.request
-
-pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, Unsupported } {
-  let args = std.os.args()
-  let result = match args[0] {
-    "fileDefinition" => fileDefinition(args[1])?
-    "prepare" => prepare("primary", args[1])?
-    "toolRequest" => toolRequest(args[1], args[2])?
-    "executeTool" => executeTool(args[1])?
-    _ => fail Unsupported { part: "operation" }
-  }
-  std.sys.Stdio.write_out(result)?
-}
-BLOOD
+cp "$here/file_driver.blood.in" request/compare.blood
 blood check
 blood test --engine vm
 blood build runner.tools.main -o "$lab/files"

@@ -33,8 +33,13 @@ R=$PWD
 python3 -B oracles/step/held.py "$OPENCODE" "$lab/compatibility/opencode"
 bash provider/verify.sh "$OPENCODE" "$lab/compatibility/opencode"
 bash errors/verify.sh "$OPENCODE"
+python3 -B differential/check.py "$OPENCODE"
+python3 -B differential/check.py "$OPENCODE" --reasoning
+bash tools/verify-integrated.sh "$OPENCODE"
 (cd "$lab" && python3 -B "$R/outer/session_compare.py" "$OPENCODE")
 ```
+
+The [portable differential suite](differential/README.md) runs 202 synthetic attempts twice. With both observations supplied all 202 match. Without them 191 match, eight need a metadata key and three need snapshot readiness. Those eleven must fail explicitly with empty stdout.
 
 The oracle invokes SessionStep and SessionRunnerRetry with scripted streams and a fixed clock. It compares complete JSONL byte strings. Updates require confirming the fork and upstream revisions, reviewing source and notice changes, and recapturing and rerunning the differential cases before changing the pins.
 
@@ -55,12 +60,12 @@ For one deferred local tool, call `runner.hold(mut stream, request_id)` at EOF a
 - [Outer drain](outer/README.md) replays local session transitions. Its tests check the lifetime of retry state across steps.
 - `step.blood` settles the provider stream before the local result, as the reference's deferred executor requires. It selects the upstream outcome or failure. [Usage](usage.md) supplies the recorded cost and token counts.
 - `adapter.blood` serializes the same definition fields and data as the capture. It passes one recorded local call through [Permission](permission/README.md) under the fixture's ask rule. A declined assertion goes through [Prepared.executeTool](request/README.md). Other profiles and feedback fail closed at this boundary. The outer caller owns request preparation via `runner.request.prepare(kind, input)`. The host owns the decision. The input supplies the interrupting fiber ID.
-- `failures.blood` consumes the retry callback result or delegates to the [retry policy](retry.md). Create one `runner.retry.make()` per logical step inside `runStep` (upstream `runner/llm.ts:308–316`). Reuse it only across attempts of that step. Pass it to `runner.attempt_with_policy(input, mut policy)` with a recorded `retryPolicy.random` and optional hook result and clock (`hook`, `now`). Full provider error classification and live policy hooks remain unqualified.
+- `failures.blood` consumes the retry callback result or delegates to the [retry policy](retry.md). Create one `runner.retry.make()` per logical step inside `runStep` (upstream `runner/llm.ts:308–316`). Reuse it only across attempts of that step. Pass it to `runner.attempt_with_policy(input, mut policy)` with a recorded `retryPolicy.random` and optional hook result and clock (`hook`, `now`). Live hooks and provider-specific error bodies outside the checked set remain unqualified.
 
 ## Qualification and rollback
 
 - [Provider](provider/README.md) qualifies deterministic TestLLM streams, with [pump](provider/pump.md) delivery before the next read. A live provider, transport, plugin effects, credentials and TLS remain external. [Error classification](errors/README.md) and [usage](usage.md) have their own differential checks.
-- [Direct tools](tools/README.md) exercise actual confined files in a separate disposable test with upstream permission and request callbacks. The four-session test set consumes recorded tool outcomes. Native filesystem execution under a supervised full session, general path safety, richer permissions and arbitrary tool grants still need qualification.
+- [Direct tools](tools/README.md) exercise actual confined files in a separate disposable test with the Blood permission and request callbacks compared against their upstream counterparts. The full-session comparisons consume recorded tool outcomes. Native filesystem execution under a supervised full session, general path safety, richer permissions and arbitrary tool grants still need qualification.
 - [ACP](acp/README.md) is a separately staged one-read diagnostic on a pinned runner. Its end_turn boundary is specific to the diagnostic even when the attempt needs continuation. Full ACP turns, HTTP MCP, durable recovery and native Codex remain unqualified. The Rust daemon supplies trusted authority during the diagnostic.
 - [Update rehearsal](update/README.md) tests the pinned search change and restores the original source. It does not update the product pin.
 

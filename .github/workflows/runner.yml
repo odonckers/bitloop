@@ -16,7 +16,7 @@ permissions:
 jobs:
   runner:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
@@ -71,3 +71,13 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           bash "$GITHUB_WORKSPACE/runner/provider/verify.sh" fork "$GITHUB_WORKSPACE/reference/compatibility/opencode"
+      - name: Compare measured and original OpenCode inputs
+        working-directory: ${{ runner.temp }}
+        env:
+          HEME_REFERENCE: ${{ github.workspace }}/reference
+        run: |
+          python3 -B "$GITHUB_WORKSPACE/runner/differential/check.py" fork
+      - name: Check native requests, permission assertions and confined files
+        working-directory: ${{ runner.temp }}
+        run: |
+          bash "$GITHUB_WORKSPACE/runner/tools/verify-integrated.sh" fork "$GITHUB_WORKSPACE/reference"

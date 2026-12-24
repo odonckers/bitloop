@@ -72,12 +72,7 @@ stdout and the missing field in stderr. An unexpected acceptance fails too.
 python3 -B runner/differential/check.py "$fork" --reasoning
 ```
 
-This check is expected to **fail on the base commit**. It prepends
-reasoning-start, reasoning-delta with text `Synthetic test.`, and reasoning-end
-to a text response ending in stop. The first difference is byte 8261
-(zero-based), line 8. The test driver's `outer/session_main.blood.txt`
-busLine marks session.reasoning.delta durable version 1. OpenCode marks
-it ephemeral. The test requires exact equality after the driver changes.
+This check failed at the original base bc9b852e. With a reasoning block before the text response, byte 8261 (line 8) differed. The outer driver now emits session.reasoning.delta as ephemeral, exactly as OpenCode does. The check passes with no normalization.
 
 A separate prompt supplies the prepared model, system, tools, maxTokens,
 http, affinity and instruction delta. Blood gets the target prompt, then

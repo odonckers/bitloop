@@ -49,3 +49,14 @@ test "a drained local result enters the next request once without replaying the 
   assert request.contains(r#""result":{"type":"text","value":"output"}"#)
   assert session.messages.len() == 3
 }
+
+test "session uses the actual API namespace for native data" {
+  let session = admit("s", "u", "ping", "1970-01-01T00:00:00.000Z", "{}")?
+  let context = r#"{"model":{"provider":"p","api":{"metadataKey":"route"}},"system":[],"tools":[],"maxTokens":32000,"http":{},"affinity":"s"}"#
+  nextRequest(mut session, context)?
+  let stop = r#"{"sessionID":"s","assistantMessageID":"a","agent":"build","clock":0,"model":{"id":"f","providerID":"p"},"cost":[],"events":[{"type":"text-start","id":"t"},{"type":"text-delta","id":"t","text":"ok"},{"type":"finish","reason":"stop","native":{"route":{"x":2},"p":{"x":1}}}]}"#
+  acceptAttempt(mut session, Tape { input: stop }, Option.None)?
+  let ended = session.replay.events[session.replay.events.len()-2]
+  assert ended.kind == "session.step.ended"
+  assert ended.data.contains(r#""native":{"x":2}"#)
+}

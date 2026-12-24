@@ -9,6 +9,7 @@ pub struct Session {
   exit: str = "",
   priv state: State,
   policy: runner.retry.Policy,
+  priv model: str = ""
   priv first: u64 = 0,
   priv waiting: bool = false,
   priv usage: str = "{}"
@@ -63,6 +64,7 @@ pub fn nextRequest(mut s: Session, context: str) -> str fails { std.json.Bad, st
       fields.push("\"${key}\":${jsonField(c, key)?}")
     }
   }
+  s.model = jsonField(c, "model")?
   s.first = s.replay.events.len()
   s.waiting = true
   "{${std.text.join(fields, ",")}}"
@@ -86,7 +88,12 @@ pub fn acceptAttempt(mut s: Session, tape: Tape, interruptor: Option<u64>)
   let input = std.json.Cursor.new(tape.input)
   if input.field("sessionID")?.as_str()? != s.id { fail InvalidRecording { reason: "session mismatch" } }
   if s.replay.events.len() != s.first { fail InvalidRecording { reason: "cannot replay drained events" } }
-  let attempt = runner.attempt_with_policy(tape.input, mut s.policy)?
+  // Derive metadata from the prepared model, never from the short model ref.
+  // Bare settings without an API only support recordings without native data.
+  let bound = if std.json.Cursor.new(s.model).opt_field("api")?.is_some() {
+    runner.provider.bind_model(tape.input, s.model)?
+  } else { tape.input.clone() }
+  let attempt = runner.attempt_with_policy(bound, mut s.policy)?
   acceptSettled(mut s, tape, move attempt, interruptor)?
 }
 
