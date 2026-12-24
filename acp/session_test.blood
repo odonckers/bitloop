@@ -7,9 +7,16 @@ test "preserve botd intro and arbitrary user text in order" {
 
 test "match one outstanding permission and only advertised choices" {
   let line = r#"{"jsonrpc":"2.0","id":"p","result":{"outcome":{"outcome":"selected","optionId":"always"}}}"#
-  assert (answer(line, "s", "old", true) ?? "invalid") == "invalid"
-  assert answer(line, "s", "p", false)? == "reject"
-  assert answer(line, "s", "p", true)? == "always"
+  assert (answer(line, "s", "old") ?? "invalid") == "invalid"
+  assert answer(line, "s", "p")? == "reject"
   let duplicate = r#"{"jsonrpc":"2.0","id":"p","id":"p","result":{"outcome":{"outcome":"selected","optionId":"once"}}}"#
-  assert (answer(duplicate, "s", "p", false) ?? "invalid") == "invalid"
+  assert (answer(duplicate, "s", "p") ?? "invalid") == "invalid"
+}
+
+test "cancel is a session notification and a cancelled choice is rejection" {
+  let cancel = r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}"#
+  assert answer(cancel, "s", "p")? == "cancel"
+  assert (answer(cancel, "other", "p") ?? "invalid") == "invalid"
+  let reply = r#"{"jsonrpc":"2.0","id":"p","result":{"outcome":{"outcome":"cancelled"}}}"#
+  assert answer(reply, "s", "p")? == "reject"
 }

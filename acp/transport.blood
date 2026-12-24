@@ -1,6 +1,6 @@
 namespace acp
 pub struct Invalid {}
-struct Reader {
+pub struct Reader {
   chunk: std.bytes.Bytes = std.bytes.Bytes.new()
   index: u64 = 0
 }
@@ -45,7 +45,7 @@ fn send(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
   std.sys.Stdio.write_out("$line\n")?
 }
 
-fn respond(id: u64, result: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+fn respond(id: str, result: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
   send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")?
 }
 
@@ -53,7 +53,7 @@ pub service Input {
   fn next() -> Option<str> fails { Invalid }
 }
 
-layer Pipe(reader: std.sync.Mutex<Reader>): Input needs { std.sys.Stdio } {
+pub layer Pipe(reader: std.sync.Mutex<Reader>): Input needs { std.sys.Stdio } {
   fn next() -> Option<str> fails { Invalid } {
     reader.with { mut r => r.next() ?? fail Invalid {} }
   }
@@ -66,7 +66,7 @@ fn frame(line: str) -> std.json.Cursor fails { Invalid, std.json.Bad } {
   value
 }
 
-fn answer(line: str, session: str, pending: str, save: bool) -> str fails { Invalid, std.json.Bad } {
+fn answer(line: str, session: str, pending: str) -> str fails { Invalid, std.json.Bad } {
   let rpc = frame(line)?
   if rpc.get_field("method")?.is_some() {
     let params = rpc.field("params")?
@@ -84,23 +84,22 @@ fn answer(line: str, session: str, pending: str, save: bool) -> str fails { Inva
   if kind == "cancelled" { return "reject" }
   if kind != "selected" { fail Invalid {} }
   let id = outcome.field("optionId")?.as_str()?
-  if id == "once" || (save && id == "always") { return id }
+  if id == "once" { return id }
   "reject"
 }
 
-pub fn ask(session: str, pending: str, tool: str, save: bool) -> str
+fn ask(session: str, pending: str, tool: str) -> str
     needs { Input, std.sys.Stdio } fails { Invalid, std.json.Bad, std.sys.IoError } {
   let doc = std.json.Cursor.new(tool)
   unique_fields(doc)?
   doc.skip_value()?
   if !doc.at_end() || pending.is_empty() { fail Invalid {} }
   let allow = r#"{"optionId":"once","kind":"allow_once","name":"Allow once"}"#
-  let always = if save { r#",{"optionId":"always","kind":"allow_always","name":"Always allow"}"# } else { "" }
   let reject = r#"{"optionId":"reject","kind":"reject_once","name":"Reject"}"#
   let sid = std.json.encode(session)
   let id = std.json.encode(pending)
-  let params = "{\"sessionId\":$sid,\"toolCall\":$tool,\"options\":[$allow$always,$reject]}"
+  let params = "{\"sessionId\":$sid,\"toolCall\":$tool,\"options\":[$allow,$reject]}"
   send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/request_permission\",\"params\":$params}")?
   let .Some(line) = Input.next()? else { fail Invalid {} }
-  answer(line, session, pending, save)?
+  answer(line, session, pending)?
 }
