@@ -1,0 +1,53 @@
+namespace runner.provider
+
+// Test-only pipe. Each line carries one raw StreamEvent, AIError or interrupt fiber ID.
+priv fn read_line() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, runner.Unsupported } {
+  let bytes = std.bytes.Bytes.new()
+  loop {
+    if std.sys.Stdio.read_in_max(mut bytes, 1)? == 0 {
+      if bytes.is_empty() { return "" }
+      fail runner.Unsupported { reason: "truncated oracle output" }
+    }
+    if bytes.view_of()[bytes.len() - 1] == 10 { break }
+  }
+  let line = bytes.to_str()?
+  line[..line.len() - 1].clone()
+}
+
+layer Oracle: AI needs { std.sys.Stdio } {
+  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 fails { runner.Unsupported } {
+    let opt = options ?? "null"
+    let ctx = if context is .Some(id) { "$id" } else { "null" }
+    std.sys.Stdio.write_out("$request\n$opt\n$ctx\n") ?? fail runner.Unsupported { reason: "oracle output" }
+    0
+  }
+  fn pull(mut handle: u64) -> Read fails { runner.Unsupported } {
+    let line = read_line() ?? fail runner.Unsupported { reason: "oracle read" }
+    if line.is_empty() { return .Eof }
+    if !line.starts_with("{") {
+      let id = std.num.parse_u64(line) ?? fail runner.Unsupported { reason: "oracle interrupt" }
+      return .Interrupted(id)
+    }
+    let doc = std.json.Cursor.new(line)
+    if (doc.opt_field("_tag") ?? .None).is_some() { return .Failed(move line) }
+    .Event(move line)
+  }
+  fn close(handle: u64) {}
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { runner.Unsupported, std.json.Bad, std.sys.IoError } {
+  provide { Oracle } {
+    let args = std.os.args()
+    let context: Option<u64> = if args[1] == "null" { .None } else { .Some(std.num.parse_u64(args[1]) ?? 0) }
+    let stream = drain(prepared(args[0], context)?)?
+    let terminal = match stream.exit {
+      .Success => ""
+      .Failure(raw) => raw.clone()
+      .Interrupt(id) => "$id"
+    }
+    std.sys.Stdio.write_out("${stream.events}\n$terminal\n")?
+    let policy = runner.retry.make()
+    let result = attempt(args[2], stream, mut policy)?
+    std.sys.Stdio.write_out(runner.jsonl(result))?
+  }
+}
