@@ -9,7 +9,7 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-agent="botd-loop-release (https://github.com/odonckers/bitloop)"
+agent="botd-loop-release (https://github.com/odonckers/heme)"
 wait_seconds="${PUBLISH_WAIT_SECONDS:-660}"
 
 # Name and version of each workspace crate that publishes, one per line.
