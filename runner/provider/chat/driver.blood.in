@@ -14,7 +14,14 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { runner.Unsupported, s
       match runner.provider.AI.pull(mut id)? {
         .Event(event) => std.sys.Stdio.write_out("$event\n")?
         .Eof => break
-        .Failed(error) => { std.sys.Stdio.write_out("$error\n")?; break }
+        .Failed(error) => {
+          if args.len() > 1 && args[1] == "classify" {
+            let result = runner.errors.classify(error) ?? fail runner.Unsupported { reason: "classification" }
+            std.sys.Stdio.write_out("${result.retryable}\n")?
+          }
+          std.sys.Stdio.write_out("$error\n")?
+          break
+        }
         .Interrupted(fiber) => { std.sys.Stdio.write_out("$fiber\n")?; break }
       }
     }

@@ -13,6 +13,7 @@ struct Call {
 }
 
 struct Decoder {
+  status: i32 = 200
   aliases: Vec<Alias> = Vec.new<Alias>()
   latest: u64 = 0
   nextIndex: u64 = 0
@@ -236,11 +237,8 @@ fn frame(mut s: Decoder, data: str) fails { std.json.Bad, runner.Unsupported } {
   if event.opt_field("error")? is .Some(err) {
     let _ = err.field("message")?.as_str()?
     let code = err.u64_or("code", 0) ?? 0
-    if code >= 400 && code < 600 {
-      s.error = transportError(-1000 - code.to_i32(), .None, "")
-    } else {
-      s.error = failure(r#"{"_tag":"Provider","message":"Provider stream error","problem":"unknown"}"#)
-    }
+    let hint: i32 = if code >= 400 && code < 600 { code.to_i32() } else { 0 }
+    s.error = classified(s.status, hint, err, .None, "")
     s.done = true
     return
   }

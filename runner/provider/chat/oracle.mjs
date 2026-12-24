@@ -30,13 +30,14 @@ const choice = (delta, finish_reason = null) => ({ choices: [{ delta, finish_rea
 async function compare(label, frames, input = request, failure = undefined) {
   requests.length = 0
   response = ": keepalive\r\ndata: null\r\n\r\ndata: : keepalive\n\n" + frames.map(x => "data: " + JSON.stringify(x) + "\r\n\r\n").join("") + "data: [DONE]\n\n"
+  if (httpStatus >= 400 && frames.length) response = JSON.stringify(frames[0])
   const events = []
   const upstream = await Effect.runPromiseExit(Effect.gen(function* () {
     const ai = yield* AI.Service
     yield* Stream.runForEach(ai.stream({ ...input, model: { ...input.model, api } }, {}),
       e => Effect.sync(() => events.push(JSON.stringify(e))))
   }).pipe(Effect.provide(AI.layerFetch)))
-  const p = Bun.spawn([process.argv[2], baseURL], {
+  const p = Bun.spawn([process.argv[2], baseURL, "classify"], {
     stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "pipe"
   })
   const [status, out, err] = await Promise.all([p.exited, p.stdout.text(), p.stderr.text()])
@@ -47,7 +48,10 @@ async function compare(label, frames, input = request, failure = undefined) {
   if (failure) {
     assert.equal(upstream._tag, "Failure")
     const reference = upstream.cause.reasons[0].error.reason
-    const received = JSON.parse(out)
+    const [retryable, raw] = out.split("\n")
+    const received = JSON.parse(raw)
+    assert.equal(JSON.parse(retryable), reference.isRetryable)
+    if (frames[0]?.error || httpStatus >= 400) assert.equal(received.reason.http.status, reference.http.status)
     assert.equal(received._tag, "AI.Error")
     assert.equal(received.reason._tag, reference._tag)
     assert.equal(received.reason.problem, reference.problem)
@@ -56,7 +60,7 @@ async function compare(label, frames, input = request, failure = undefined) {
     assert.equal(received.reason.http?.url, undefined)
     assert.deepEqual(received.cause, received.reason)
     assert(!out.includes("synthetic-reflection"))
-    assert.notEqual(out, JSON.stringify(upstream.cause.reasons[0].error) + "\n")
+    assert.notEqual(raw + "\n", JSON.stringify(upstream.cause.reasons[0].error) + "\n")
     console.log(label, "matched error category with separate redaction checks")
     return
   }
@@ -117,6 +121,15 @@ try {
   await compare("provider error", [choice({}, "error")], request, "Provider")
   await compare("network error", [choice({}, "network_error")], request, "Provider")
   await compare("in-band rate limit", [{ error: { message: "synthetic-reflection", code: 429 } }], request, "RateLimit")
+  for (const [code, category, status] of [
+    ["insufficient_quota", "QuotaExceeded", 429],
+    ["context_length_exceeded", "ContextOverflow", 400],
+    ["rate_limit_exceeded", "RateLimit", 429]
+  ]) {
+    for (httpStatus of [200, 201, status]) {
+      await compare(code + " " + httpStatus, [{error: { code, message: "synthetic-reflection" }}], request, category)
+    }
+  }
   for (const [status, tag] of [[401, "Authentication"], [402, "QuotaExceeded"], [409, "Provider"], [413, "PayloadTooLarge"], [429, "RateLimit"], [503, "Provider"]]) {
     httpStatus = status
     await compare("HTTP " + status, [], request, tag)

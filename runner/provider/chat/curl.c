@@ -12,7 +12,8 @@ struct transfer {
   CURLM *multi;
   struct curl_slist *headers;
   unsigned char bytes[CURL_MAX_WRITE_SIZE];
-  size_t used;
+  size_t used, error_len;
+  unsigned char error[65536];
   int attached, paused, ended, cancel;
   CURLcode result;
 };
@@ -34,6 +35,17 @@ void heme_chat_close(uint64_t handle) {
 
 static size_t receive(char *buf, size_t size, size_t count, void *ctx) {
   struct transfer *t = ctx;
+  long status = 0;
+  if (curl_easy_getinfo(t->easy, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK) return 0;
+  if (status >= 300) {
+    if (size != 1 || count > sizeof t->error - t->error_len) {
+      t->error_len = 0;
+      return 0;
+    }
+    memcpy(t->error + t->error_len, buf, count);
+    t->error_len += count;
+    return count;
+  }
   if (t->used) {
     t->paused = 1;
     return CURL_WRITEFUNC_PAUSE;
@@ -90,6 +102,20 @@ uint64_t heme_chat_response(uint64_t handle, const char *name, unsigned char *bu
   return len;
 }
 
+int32_t heme_chat_status(uint64_t handle) {
+  struct transfer *t = (void *)(uintptr_t)handle;
+  long status = 0;
+  curl_easy_getinfo(t->easy, CURLINFO_RESPONSE_CODE, &status);
+  return (int32_t)status;
+}
+
+uint64_t heme_chat_error(uint64_t handle, unsigned char *buf, size_t cap) {
+  struct transfer *t = (void *)(uintptr_t)handle;
+  if (t->error_len > cap) return 0;
+  memcpy(buf, t->error, t->error_len);
+  return t->error_len;
+}
+
 int32_t heme_chat_cancelled(uint64_t handle) {
   struct transfer *t = (void *)(uintptr_t)handle;
   if (t->cancel < 0) return 0;
@@ -103,7 +129,7 @@ int32_t heme_chat_cancelled(uint64_t handle) {
 }
 
 // 0 EOF, -1 transport, -2 interrupted, -3 timeout, -4 content type,
-// -(1000 + status) HTTP failure. Never return a server error body or header.
+// -(1000 + status) HTTP failure. Error bytes are separate from SSE.
 int32_t heme_chat_read(uint64_t handle, unsigned char *buf, size_t capacity) {
   struct transfer *t = (void *)(uintptr_t)handle;
   if (!t->attached) {

@@ -4,6 +4,8 @@ extern service Curl {
   fn open(url: std.ffi.CStr, body: [u8], cancel: i32) -> u64 = "heme_chat_open"
   fn header(handle: u64, line: std.ffi.CStr) -> i32 = "heme_chat_header"
   fn response(handle: u64, name: std.ffi.CStr, mut bytes: [u8]) -> u64 = "heme_chat_response"
+  fn status(handle: u64) -> i32 = "heme_chat_status"
+  fn errorBytes(handle: u64, mut bytes: [u8]) -> u64 = "heme_chat_error"
   fn read(handle: u64, mut bytes: [u8]) -> i32 = "heme_chat_read"
   fn cancelled(handle: u64) -> i32 = "heme_chat_cancelled"
   fn close(handle: u64) = "heme_chat_close"
@@ -60,7 +62,13 @@ priv fn responseHeader(h: u64, name: std.ffi.CStr) -> str needs { Curl } {
 priv fn httpFailure(h: u64, code: i32) -> str needs { Curl } {
   let millis = responseHeader(h, c"retry-after-ms")
   let seconds = responseHeader(h, c"retry-after")
-  transportError(code, retryAfter(millis, seconds), responseHeader(h, c"x-should-retry"))
+  let bytes = std.bytes.Bytes.zeroed(65536)
+  let size = Curl.errorBytes(h, mut bytes.slice_mut(0, 65536))
+  let raw = std.text.from_utf8_slice(bytes.view_range(0, size)) ?? ""
+  let doc = std.json.Cursor.new(raw)
+  let err = doc.field("error") ?? doc
+  let status = -1000 - code
+  classified(status, status, err, retryAfter(millis, seconds), responseHeader(h, c"x-should-retry"))
 }
 
 priv fn next(mut state: Session, fiber: u64) -> runner.provider.Read needs { Curl } fails { runner.Unsupported } {
@@ -82,6 +90,7 @@ priv fn next(mut state: Session, fiber: u64) -> runner.provider.Read needs { Cur
     if n == 0 {
       halt(mut state.decoder) ?? return .Failed(invalid())
     } else {
+      state.decoder.status = Curl.status(state.transfer)
       feed(mut state.decoder, buf.view_range(0, n.to_u64())) ?? {
         state.decoder.done = true
         state.decoder.error = invalid()
