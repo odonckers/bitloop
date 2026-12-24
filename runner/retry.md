@@ -9,7 +9,7 @@ provider, Rust or package dependency beyond Blood's standard library.
 Both [odonckers/opencode](https://github.com/odonckers/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac)
 and [anomalyco/opencode](https://github.com/anomalyco/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac)
 resolve commit `1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac`.
-See the [OpenCode MIT notice](oracles/retry/LICENSE.opencode) and
+See the [OpenCode MIT notice](LICENSE.opencode) and
 [Effect MIT notice](oracles/retry/LICENSE.effect).
 
 | Source | Contract |

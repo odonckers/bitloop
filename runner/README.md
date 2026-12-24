@@ -8,7 +8,7 @@ From the Heme root with Blood 0.0.22, Clang 16+ and Python 3, export the pinned 
 
 ```sh
 set -eu
-pin=d362cc39e9054618e461de89175671d80e6c054f
+pin=5b75f284d622fc70b12a3e6889317ff896b01575
 git fetch https://github.com/odonckers/heme.git "$pin"
 lab=$(mktemp -d)
 git archive "$pin" compatibility/opencode | tar xf - -C "$lab"
@@ -21,13 +21,24 @@ python3 compare.py "$lab/runner" "$lab/compatibility/opencode"
 
 The native binary reads one complete `input.json` on stdin and writes JSONL on stdout. The tests compare raw bytes, including the final newline. They check read, edit, test, stop, denial and the last-step tool guard. To inspect one case, run `"$lab/runner" < "$lab/compatibility/opencode/read/input.json"`.
 
+The comparator also checks the exact step publication spans in the four-request approved and single-request rejected session traces. It supplies the session fixture's IDs, model, clock and truncation metadata. It does not compare outer requests, history or session exits.
+
+For independent differential testing use a clean disposable checkout of the pinned fork with Bun 1.4.4 and locked dependencies already installed. From this directory run
+
+```sh
+R=$PWD
+(cd "$OPENCODE/packages/core" && RUNNER="$lab/runner" bun --no-install run - < "$R/oracles/step/compare.mjs")
+```
+
+The oracle invokes SessionStep and SessionRunnerRetry with scripted streams and a fixed clock. It compares complete JSONL byte strings. Updates require confirming the fork and upstream revisions, reviewing source and notice changes, and recapturing and rerunning the differential cases before changing the pins.
+
 ## Scope
 
 `runner.attempt(input: str)` returns an `Attempt` with ordered `Publication` entries (`kind` and compact JSON `data`) and exactly one nonempty JSON string, `outcome` or `failure`. It fails with `std.json.Bad` or `runner.Unsupported` on invalid or unsupported input. Use validated, unique-key tapes. Input supplies session and assistant IDs, agent, model reference, clock, optional interrupt fiber ID, costs, last-step status, ordered provider events and the recorded decision and tool result where applicable. Messages are opaque. No prompt dispatch, provider calls, grants, tool execution, ACP or Wire code runs here.
 
 - `publisher.blood` and `tools.blood` fold fragments, tool state and terminal events. The clock stays fixed and the leading delta precedes a trailing batch.
 - `step.blood` settles the provider stream before the local result, as the reference's deferred executor requires. It selects the upstream outcome or failure. [Usage](usage.md) supplies the recorded cost and token counts.
-- `adapter.blood` serializes the same definition fields and data as the capture. It replays the observed permission interaction for a single local call. The host owns the decision. The input supplies the interrupting fiber ID.
-- `failures.blood` consumes the retry callback result. Full provider error classification and live policy hooks remain unqualified.
+- `adapter.blood` serializes the same definition fields and data as the capture. It passes one recorded local call through [Permission](permission/README.md) under the fixture's ask rule. A declined assertion goes through [Prepared.executeTool](request/README.md). Other profiles and feedback fail closed at this boundary. The outer caller owns request preparation via `runner.request.prepare(kind, input)`. The host owns the decision. The input supplies the interrupting fiber ID.
+- `failures.blood` consumes the retry callback result or delegates to the [retry policy](retry.md). Pass one `runner.retry.make()` per session to `runner.attempt_with_policy(input, mut policy)` with a recorded `retryPolicy.random` and optional hook result and clock (`hook`, `now`). Full provider error classification and live policy hooks remain unqualified.
 
 This verifies recorded attempts only. Concurrent tools, timer races, arbitrary metadata, live permission enforcement, cancellation while writing, recovery after a crash and the outer session loop remain unqualified. Keep botd as the sole scheduler and durable decision authority. The released Rust and Swift paths remain unchanged. Roll back by omitting the experimental package.

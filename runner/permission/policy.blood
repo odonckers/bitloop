@@ -1,4 +1,4 @@
-// OpenCode permission/policy.ts and permission.ts, MIT. See LICENSE.opencode.
+// OpenCode permission/policy.ts and permission.ts, MIT. See ../LICENSE.opencode.
 namespace runner.permission
 
 /// Outside the recorded OpenCode profile. No permission decision was made.

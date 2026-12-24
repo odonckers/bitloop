@@ -1,4 +1,4 @@
-// OpenCode packages/core/src/permission.ts, MIT. See LICENSE.opencode.
+// OpenCode packages/core/src/permission.ts, MIT. See ../LICENSE.opencode.
 namespace runner.permission
 
 @derive(std.Json)

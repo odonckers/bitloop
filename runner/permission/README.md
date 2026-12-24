@@ -4,7 +4,7 @@ This port covers the local tool calls in the OpenCode reference turn. It preserv
 
 ## Sources
 
-Both [the fork](https://github.com/odonckers/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac) and [upstream](https://github.com/anomalyco/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac) are pinned at `1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac`. See [LICENSE.opencode](LICENSE.opencode) for the MIT notice.
+Both [the fork](https://github.com/odonckers/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac) and [upstream](https://github.com/anomalyco/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac) are pinned at `1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac`. See [LICENSE.opencode](../LICENSE.opencode) for the MIT notice.
 
 | Blood | OpenCode |
 | --- | --- |

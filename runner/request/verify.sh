@@ -9,7 +9,7 @@ pin=1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
 tapes=d362cc39e9054618e461de89175671d80e6c054f
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$pin"
 test -z "$(git -C "$source_dir" status --porcelain)"
-cmp "$source_dir/LICENSE" "$here/LICENSE.opencode"
+cmp "$source_dir/LICENSE" "$here/../LICENSE.opencode"
 test "$(bun --version)" = 1.4.4
 blood --version | grep '^blood 0\.0\.22 '
 git -C "$heme" archive "$tapes" compatibility/opencode | tar -x -C "$work"

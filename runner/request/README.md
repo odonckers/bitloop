@@ -10,7 +10,7 @@ fallbacks remain in place.
 Both [odonckers/opencode](https://github.com/odonckers/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac)
 and [anomalyco/opencode](https://github.com/anomalyco/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac)
 use commit `1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac` here. The prompt and
-ported code retain the MIT notice in [LICENSE.opencode](LICENSE.opencode).
+ported code retain the MIT notice in [LICENSE.opencode](../LICENSE.opencode).
 
 | Blood | Source under `packages/core/src/` unless indicated |
 | --- | --- |
