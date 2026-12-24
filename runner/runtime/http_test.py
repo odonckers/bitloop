@@ -30,7 +30,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        if self.server.mode == "cancel":
+        if self.server.mode in ("cancel", "acp-cancel"):
             self.server.started.set()
             self.server.stop.wait(10)
             return
@@ -51,6 +51,8 @@ class Handler(BaseHTTPRequestHandler):
 def check(worker, root, server, mode):
     server.mode = mode
     server.posts = []
+    server.started = threading.Event()
+    server.stop = threading.Event()
     api = dict(name="chat-completions", kind="language", metadataKey="openai",
                nativeKeys=[], baseURL=f"http://127.0.0.1:{server.server_port}/v1")
     model = dict(kind="language", id="local", provider="local", api=api, auth={"type": "none"})
@@ -61,7 +63,7 @@ def check(worker, root, server, mode):
     host = dict(cwd=root, inboxID="msg_u", created="1970-01-01T00:00:00.000Z", delta={},
                 assistantIDs=["msg_a", "msg_b"], permissionIDs=["per_read"], fiberID=77,
                 modelName="Local", initial=[], settings=settings, cancelFD3=mode == "cancel",
-                read=mode in ("once", "reject", "stale"))
+                watchStdin=mode == "acp-cancel", read=mode in ("once", "reject", "stale"))
     text = 'independent\n"雪" 🌊'
     data = rpc("start", "initialize", protocolVersion=1)
     data += rpc(2, "session/new", cwd=root, mcpServers=[])
@@ -72,7 +74,22 @@ def check(worker, root, server, mode):
                              result=dict(outcome=answer))) + "\n"
     kwargs = dict(env={"HEME_SESSION": compact(host)}, stdin=subprocess.PIPE,
                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if mode == "cancel":
+    if mode == "acp-cancel":
+        with subprocess.Popen([worker], **kwargs) as proc:
+            try:
+                proc.stdin.write(data.encode())
+                proc.stdin.flush()
+                assert server.started.wait(5)
+                for session in ("ses_old", "ses_live"):
+                    cancel = dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=session))
+                    proc.stdin.write((compact(cancel)+"\n").encode())
+                    proc.stdin.flush()
+                result, err = proc.communicate(timeout=4)
+            finally:
+                server.stop.set()
+                if proc.poll() is None:
+                    proc.kill()
+    elif mode == "cancel":
         reader, writer = os.pipe()
         try:
             with subprocess.Popen(["/bin/sh", "-c", f'exec 3<&{reader}; exec "$1"', "sh", worker],
@@ -103,7 +120,7 @@ def check(worker, root, server, mode):
         assert proc.returncode == 1 and rows[-1]["error"]["code"] == -32603, rows
     else:
         assert proc.returncode == 0, rows
-        if mode in ("cancel", "reject"):
+        if mode in ("cancel", "acp-cancel", "reject"):
             assert rows[-1]["result"]["stopReason"] == "cancelled", rows
         else:
             chunks = [r["params"]["update"] for r in rows if r.get("method") == "session/update"]
@@ -123,12 +140,10 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         note = Path(root, "note.txt")
         note.write_bytes(b"one\n")
-        server.started = threading.Event()
-        server.stop = threading.Event()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            for mode in ("text", "once", "reject", "stale", "auth", "cancel"):
+            for mode in ("text", "once", "reject", "stale", "auth", "cancel", "acp-cancel"):
                 check(str(Path(sys.argv[1]).resolve()), root, server, mode)
                 assert note.read_bytes() == b"one\n"
         finally:

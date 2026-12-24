@@ -45,17 +45,61 @@ priv fn cancelledExit(exit: str) -> bool fails { std.json.Bad } {
   reason.field("_tag")?.as_str()? == "Die" && reason.field("defect")?.field("_tag")?.as_str()? == "Permission.CancelledError"
 }
 
+priv fn cancelFrame(line: str, session: str) -> bool fails { Invalid, std.json.Bad } {
+  let rpc = frame(line)?
+  if rpc.get_field("id")?.is_some() || rpc.field("method")?.as_str()? != "session/cancel" { fail Invalid {} }
+  let params = rpc.field("params")?
+  unique_fields(params)?
+  params.field("sessionId")?.as_str()? == session
+}
+
+// In duplex mode a readable stdin wakes curl. Consume only an matching
+// session cancellation before translating that wakeup to an interrupt.
+layer Duplex(reader: std.sync.Mutex<Reader>, session: str, fiber: u64): runner.provider.AI
+    needs { runner.provider.AI, Input } {
+  fn pull(mut handle: u64) -> runner.provider.Read fails { runner.Unsupported } {
+    loop {
+      let buffered = reader.with { mut r => r.index < r.chunk.len() }
+      if !buffered {
+        let read = runner.provider.AI.pull(mut handle)?
+        if !(read is .Interrupted(_)) { return move read }
+      }
+      let message = Input.next() ?? fail runner.Unsupported { reason: "invalid control" }
+      let .Some(line) = message else { fail runner.Unsupported { reason: "closed ACP peer" } }
+      let matches = cancelFrame(line, session) ?? fail runner.Unsupported { reason: "unexpected control" }
+      if matches { return .Interrupted(fiber) }
+    }
+  }
+  ..
+}
+
 struct Binding { config: str, settings: str, cwd: str, endpoint: str, token: str, fiber: u64, cancel: i32 }
 
 priv fn binding() -> Binding needs { std.sys.Env }
     fails { std.json.Bad, std.Malformed, runner.request.Unsupported, Invalid } {
   let config = std.sys.Env.var_strict("HEME_SESSION")? ?? ""
   let token = std.sys.Env.var_strict("HEME_CHAT_TOKEN")? ?? ""
+  let frame = std.json.Cursor.new(config)
+  frame.skip_value()?
+  if !frame.at_end() { fail Invalid {} }
   let host = std.json.Cursor.new(config)
   unique_fields(host)?
   let cwd = host.field("cwd")?.as_str()?
+  let seen = Set.new<str>()
+  let _ = seen.insert(host.field("inboxID")?.as_str()?)
+  for key in ["assistantIDs", "permissionIDs"] {
+    if host.get_field(key)? is .Some(values) {
+      let ids = values
+      while ids.next_elem()? is .Some(item) {
+        if !seen.insert(item.as_str()?) { fail Invalid {} }
+      }
+    }
+  }
   let fiber = host.field("fiberID")?.as_u64()?
-  let cancel: i32 = if host.bool_or("cancelFD3", false)? { 3 } else { -1 }
+  let watch = host.bool_or("watchStdin", false)?
+  let descriptor = host.bool_or("cancelFD3", false)?
+  if watch && descriptor { fail Invalid {} }
+  let cancel: i32 = if descriptor { 3 } else if watch { 0 } else { -1 }
   let data = host.field("settings")?
   unique_fields(data)?
   if data.get_field("system")?.is_some() || data.get_field("tools")?.is_some() { fail Invalid {} }
@@ -71,9 +115,17 @@ priv fn binding() -> Binding needs { std.sys.Env }
   Binding { config, settings, cwd, endpoint, token, fiber, cancel }
 }
 
+priv fn sessionID(settings: str) -> str fails { std.json.Bad } {
+  std.json.Cursor.new(settings).field("session")?.field("id")?.as_str()?
+}
+
 priv fn serveHost(host: Binding, reader: std.sync.Mutex<Reader>) -> u8
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, runner.provider.AI } {
   provide { Pipe(reader), runner.tools.Local, Live(host.config, host.settings, host.cwd, host.fiber) } {
+    if host.cancel == 0 {
+      let session = sessionID(host.settings) ?? return 1
+      provide { Duplex(reader, session, host.fiber) } { return serve(host.config) }
+    }
     serve(host.config)
   }
 }
