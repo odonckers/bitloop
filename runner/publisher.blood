@@ -99,6 +99,8 @@ priv fn publish(mut s: Step, event: std.json.Cursor) fails { std.json.Bad, Unsup
     let tag = event.field("type")?.as_str()?
     let id = event.str_or("id", "")?
     match tag {
+        // Upstream has no publication for these StreamEvent variants.
+        "step-start" | "step-finish" | "media" | "raw" | "compaction" => ()
         "text-start" | "text-delta" | "text-end" => fragment(mut s, event, tag, "text", id)?
         "reasoning-start" | "reasoning-delta" | "reasoning-end" => fragment(mut s, event, tag, "reasoning", id)?
         "tool-input-start" | "tool-input-delta" | "tool-input-end" | "tool-input-error" | "tool-call" | "tool-result" => tool_event(mut s, event, tag, id)?

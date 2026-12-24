@@ -9,7 +9,6 @@ import tempfile
 
 from compare import FORK, HERE, TURNS, output
 
-RUNNER = "5a0bc47a94d505488716623694fca4e3c7c7ef72"
 
 
 def probe(oracle, source, target):
@@ -37,6 +36,7 @@ const emit = (row) => {
   }
 }
 """).replace(r'rows.join("\n") + "\n"', 'JSON.stringify(obs)')
+    assert "Independent context and interrupt probe" in code and "obs.interruptor" in code
     test.write_text(code)
     subprocess.run(["bash", oracle / "capture.sh", source, target], check=True)
 
@@ -97,9 +97,13 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
         work = Path(tmp)
         os.environ.update(HOME=tmp, TMPDIR=tmp)
-        if not (HERE.parent / "package.blood").exists():
-            export(work, RUNNER, "runner")
-        export(work, TURNS, "compatibility/opencode")
+        if len(sys.argv) == 3:
+            ref = Path(sys.argv[2]).resolve()
+            assert output(ref, "git", "rev-parse", "HEAD") == TURNS
+            assert not output(ref, "git", "status", "--porcelain")
+            shutil.copytree(ref / "compatibility/opencode", work / "compatibility/opencode")
+        else:
+            export(work, TURNS, "compatibility/opencode")
         oracle = work / "compatibility/opencode"
         assert (source / "LICENSE").read_bytes() == (oracle / "LICENSE.opencode").read_bytes()
         probe(oracle, source, work / "observations")

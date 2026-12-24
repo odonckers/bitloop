@@ -36,28 +36,12 @@ priv fn failure_state(s: Step, tape: std.json.Cursor, mut policy: runner.retry.P
             }
         }
         eligible = tag != "ContextOverflow" && tag != "PayloadTooLarge" && tag != "MediaLimit"
-        let poll = tag == "Timeout" && reason.str_or("scope", "")? == "poll"
-        if poll { proposed = s.output_started && reason.str_or("operation", "")? == "read" }
-        let kind = match tag {
-            "Timeout" => if poll { "provider.timeout" } else { "provider.transport" }
-            "RateLimit" => "provider.rate-limit"
-            "ContextOverflow" | "PayloadTooLarge" | "MediaLimit" => "provider.invalid-request"
-            "Provider" => match reason.str_or("problem", "")? {
-                "internal" => "provider.internal"
-                "unknown" => "provider.unknown"
-                _ => "provider.invalid-output"
-            }
-            _ => fail Unsupported { reason: tag.clone() }
-        }
-        if reason.opt_field("body")?.is_some() || reason.opt_field("http")?.is_some() {
-            fail Unsupported { reason: "provider error metadata" }
-        }
-        state.error = session_error(kind, reason.field("message")?.as_str()?)
-        if reason.opt_u64("retryAfterMs")? is .Some(ms) {
-            let prefix = state.error[..state.error.len() - 1]
-            state.error = "$prefix,\"retryAfterMs\":$ms}"
-        }
         state.cause = compact(error)?
+        let classified = runner.errors.classify(state.cause) ?? { fail Unsupported { reason: "provider classification" } }
+        let interrupted_read = (tag == "Network" || tag == "Timeout") && reason.str_or("operation", "")? == "read"
+        let incomplete = tag == "Provider" && reason.str_or("problem", "")? == "incomplete-stream"
+        proposed = classified.retryable || (s.output_started && (interrupted_read || incomplete))
+        state.error = classified.error.clone()
         cause = state.cause.clone()
     } else if s.finish == "unknown" {
         state.error = session_error("provider.invalid-output", "The provider response ended with an unknown finish reason.")

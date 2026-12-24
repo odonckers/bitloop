@@ -23,6 +23,15 @@ const recover = new AIError.Network({ message: "offline", transport: "http", ope
 const hosted = { ...call, providerExecuted: true, native: { test: { call: 1 } } }
 const native = { test: { a: 1, b: "old" }, other: { drop: true } }
 const cases = {
+  "step markers": {events:[{type:"step-start",index:0},...text,{type:"step-finish",index:0,reason:"stop"},finish("stop")]},
+  "only markers": {events:[{type:"step-start",index:0},{type:"step-finish",index:0,reason:"stop"}]},
+  "content filter error": {reason:new AIError.ContentFilter({message:"blocked"}),retryPolicy:{random:0.375}},
+  "quota": {reason:new AIError.QuotaExceeded({message:"quota"}),retryPolicy:{random:0.375}},
+  "invalid request": {reason:new AIError.InvalidRequest({message:"bad"}),retryPolicy:{random:0.375}},
+  "metadata": {reason:new AIError.Provider({message:"overloaded",problem:"internal",body:"temporary",http:{url:"https://provider.invalid/v1",status:503,headers:{"x-should-retry":"false"}}}),retryPolicy:{random:0.375}},
+  "network offline": {reason:new AIError.Network({message:"offline",transport:"http",operation:"read",code:"ENOTFOUND"}),retryPolicy:{random:0.375}},
+  "network interrupted": {events:text,reason:new AIError.Network({message:"disconnected",transport:"http",operation:"read",delivery:"rejected"}),retryPolicy:{random:0.375}},
+  "network rejected": {reason:new AIError.Network({message:"rejected",transport:"http",operation:"request",delivery:"rejected"}),retryPolicy:{random:0.375}},
   "transport timeout": { reason: new AIError.Timeout({message:"x"}), retryPolicy:{random:0.375} },
   "poll timeout": { reason: new AIError.Timeout({message:"x", scope:"poll"}), retryPolicy:{random:0.375} },
   "whitespace": { events: [text[0], {...text[1], text:"\u00a0"}, finish("stop")] },
@@ -74,11 +83,12 @@ for (const [name, test] of Object.entries(cases)) {
       rows.push(JSON.stringify({ publish: [{ type, durability, durable }, data] }))
     }),
   }
+  let snapshotDone = false, snapshotReady
   let stream = Stream.fromArray(events)
   const streamFailure = reason && new AIError({ reason })
   if (streamFailure) stream = Stream.concat(stream, Stream.fail(streamFailure))
   if (test.snapshotReady) stream = Stream.drain(Stream.fromEffect(Effect.yieldNow))
-  if (streamInterrupted) stream = Stream.concat(stream, Stream.fromEffect(Effect.interrupt))
+  if (streamInterrupted) stream = Stream.concat(stream, Stream.fromEffect(Effect.suspend(() => { snapshotReady = snapshotDone; return Effect.interrupt })))
   let toolResult
   let fiberId
   const program = Effect.gen(function* () {
@@ -110,14 +120,14 @@ for (const [name, test] of Object.entries(cases)) {
     Effect.provideService(Clock.Clock, clock),
     Effect.provideService(Random.Random, rng),
     Effect.provideService(Bus.Service, bus),
-    Effect.provideService(Snapshot.Service, { capture: () => test.snapshotReady === false ? Effect.never : Effect.void }),
+    Effect.provideService(Snapshot.Service, { capture: () => test.snapshotReady === false ? Effect.never : Effect.sync(() => { snapshotDone = true }) }),
     Effect.provideService(ToolOutput.Service, { truncate: x => Effect.succeed(x) }),
     Effect.provideService(AI.Service, { stream: () => stream }),
   ))
   rows.push(JSON.stringify(Exit.isSuccess(exit) ? { outcome: exit.value } : { failure: exit.cause }))
   const input = JSON.stringify({
     sessionID, assistantMessageID, agent, model: model.ref, metadataKey:model.model.api.metadataKey ?? model.model.provider, clock: 0, cost: [], fiberId,
-    events, streamFailure, streamInterrupted, snapshotReady:test.snapshotReady, recoverContinuation: true, recoverOverflow,
+    events, streamFailure, streamInterrupted, snapshotReady, recoverContinuation: true, recoverOverflow,
     retryPolicy, endsTurnTool, toolResult,
   })
   const result = spawnSync(process.env.RUNNER, [], { input, env: {}, timeout: 10000 })

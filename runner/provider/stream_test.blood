@@ -45,7 +45,7 @@ priv fn metadata() -> str {
 test "interrupt is not EOF or an AI failure" {
   let policy = runner.retry.make()
   let stream = Drained { events: "[]", exit: .Interrupt(42) }
-  let result = attempt(metadata(), stream, mut policy)?
+  let result = attempt(metadata().replace("\"clock\":0", "\"clock\":0,\"snapshotReady\":false"), stream, mut policy)?
   assert result.failure == r#"{"_id":"Cause","reasons":[{"_tag":"Interrupt","fiberId":42}]}"#
   assert result.outcome == ""
 }

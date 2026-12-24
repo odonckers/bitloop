@@ -44,3 +44,22 @@ jobs:
           blood test --engine vm
           blood build -o "$RUNNER_TEMP/step"
           python3 compare.py "$RUNNER_TEMP/step" ../reference/compatibility/opencode
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Prepare locked OpenCode test dependencies
+        working-directory: ${{ runner.temp }}
+        run: |
+          git init -q fork
+          git -C fork fetch --depth=1 https://github.com/odonckers/opencode.git 1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
+          git -C fork checkout -q --detach FETCH_HEAD
+          cd fork
+          bun install --frozen-lockfile --ignore-scripts --filter @opencode/core
+      - name: Compare complete approved and rejected session bytes
+        working-directory: ${{ runner.temp }}
+        run: |
+          python3 -B "$GITHUB_WORKSPACE/runner/outer/session_compare.py" fork "$GITHUB_WORKSPACE/reference"
+      - name: Compare the step directly with the fork
+        working-directory: ${{ runner.temp }}/fork/packages/core
+        run: |
+          RUNNER="$RUNNER_TEMP/step" bun --no-install run - < "$GITHUB_WORKSPACE/runner/oracles/step/compare.mjs"

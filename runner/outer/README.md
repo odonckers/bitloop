@@ -156,8 +156,7 @@ This slice does not allocate Effect fibers, perform I/O, authorize calls,
 or support arbitrary concurrent inbox arrivals, hosted tools, attachments
 or recovery during this session path. The general recorded drain remains
 available separately. Roll back the session commit before the original slice.
-Run the reproduction above with the current outer directory. The parent
-package and outer tests together have 40 tests before generated comparisons.
+Run the reproduction above with the current outer directory. The tests include the parent package and generated comparisons.
 
 ### Whole-session comparison
 
@@ -184,6 +183,4 @@ exit values from the probe feed Blood. Fixture IDs, time, tool metadata
 and model ref follow the pinned turn.ts and parent comparator. This checks
 the session boundary with supplied prepared settings and local effects.
 It does not qualify independent prompt generation, provider transport,
-coordinator scheduling, live permissions or tool execution. The harness
-uses the installed parent package when available and the pinned parent
-in a standalone checkout. Revert the comparison commit to remove the driver.
+coordinator scheduling, live permissions or tool execution. CI passes a second argument for the clean, pinned Heme reference checkout. Only the current package is built. Revert the comparison commit to remove the driver.
