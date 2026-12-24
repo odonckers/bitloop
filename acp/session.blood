@@ -1,0 +1,19 @@
+// OpenCode packages/cli/src/acp/{content,prompt}.ts. See ../runner/LICENSE.opencode.
+namespace acp
+
+fn prompt_text(params: std.json.Cursor) -> str fails { std.json.Bad, Invalid } {
+  let blocks = params.field("prompt")?
+  let text = ""
+  let first = true
+  while blocks.next_elem()? is .Some(block) {
+    unique_fields(block)?
+    if block.field("type")?.as_str()? != "text" || block.get_field("annotations")?.is_some() {
+      fail Invalid {}
+    }
+    if !first { text.push("\n") }
+    text.push(block.field("text")?.as_str()?)
+    first = false
+  }
+  if first || text.trim().starts_with("/") { fail Invalid {} }
+  move text
+}

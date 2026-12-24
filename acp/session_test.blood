@@ -1,0 +1,15 @@
+namespace acp
+
+test "preserve botd intro and arbitrary user text in order" {
+  let params = std.json.Cursor.new(r#"{"prompt":[{"type":"text","text":"intro"},{"type":"text","text":"雪\n\"quoted\""}]}"#)
+  assert prompt_text(params)? == "intro\n雪\n\"quoted\""
+}
+
+test "match one outstanding permission and only advertised choices" {
+  let line = r#"{"jsonrpc":"2.0","id":"p","result":{"outcome":{"outcome":"selected","optionId":"always"}}}"#
+  assert (answer(line, "s", "old", true) ?? "invalid") == "invalid"
+  assert answer(line, "s", "p", false)? == "reject"
+  assert answer(line, "s", "p", true)? == "always"
+  let duplicate = r#"{"jsonrpc":"2.0","id":"p","id":"p","result":{"outcome":{"outcome":"selected","optionId":"once"}}}"#
+  assert (answer(duplicate, "s", "p", false) ?? "invalid") == "invalid"
+}
