@@ -1,0 +1,91 @@
+namespace runner.retry
+
+test "runner retry uses the next attempt and the provider floor" {
+    let input = r#"{"cause":{"reason":{"_tag":"RateLimit","retryAfterMs":3333}},"retry":true,"random":0.5}"#
+    assert decide(input) == r#"{"retry":true,"attempt":2,"delay":3333}"#
+}
+
+test "hook can enable, veto or override a retry" {
+    let input = r#"{"cause":{"reason":{"_tag":"Provider"}},"retry":false,"random":0.5}"#
+    let state = make()
+    let p = policy(mut state, input)?
+    assert p.decision == r#"{"retry":false}"#
+    assert finish(p, r#"{"retry":true,"delay":1.25}"#) == r#"{"retry":true,"attempt":2,"delay":2}"#
+    assert finish(p, r#"{"retry":true,"delay":-1}"#) == r#"{"retry":true,"attempt":2,"delay":2000}"#
+    assert finish(p, r#"{"retry":true,"delay":null}"#) == r#"{"retry":true,"attempt":2,"delay":2000}"#
+    let allowed = policy(mut state, r#"{"cause":{"reason":{"_tag":"RateLimit","retryAfterMs":999999}},"retry":true,"random":0}"#)?
+    assert allowed.delay == 900000
+    assert finish(allowed, r#"{"retry":false}"#) == r#"{"retry":false}"#
+}
+
+test "certificates and exhausted schedules bypass the hook" {
+    let cert = r#"{"cause":{"reason":{"_tag":"Network","message":"Self-Signed Certificate","code":"ENOTFOUND"}},"retry":true}"#
+    let state = make()
+    let blocked = policy(mut state, cert)?
+    assert event(blocked, cert)? == ""
+    assert finish(blocked, r#"{"retry":true,"delay":0}"#) == r#"{"retry":false}"#
+    let input = r#"{"cause":{"reason":{"_tag":"Network","code":"ECONNREFUSED"}},"retry":true,"random":0.5}"#
+    for i in 0..10 {
+        let p = policy(mut state, input)?
+        assert p.attempt == i + 2
+    }
+    assert policy(mut state, input)?.decision == ""
+}
+
+test "offline window includes the hour and leaves the general allowance intact" {
+    let state = make()
+    for now in [0u64, 3600000, 3600001] {
+        let input = "{\"cause\":{\"reason\":{\"_tag\":\"Network\",\"code\":\"ENETDOWN\"}},\"retry\":true,\"random\":0.5,\"now\":$now}"
+        let p = policy(mut state, input)?
+        assert p.decision.is_empty() == (now > 3600000)
+    }
+    let general = policy(mut state, r#"{"cause":{"reason":{"_tag":"Timeout"}},"retry":true,"random":0.5}"#)?
+    assert finish(general, "") == r#"{"retry":true,"attempt":4,"delay":2000}"#
+}
+
+test "fourth timeout still invokes the hook and disables subsequent proposals" {
+    let state = make()
+    let input = r#"{"cause":{"reason":{"_tag":"Timeout"}},"retry":true,"random":0.5}"#
+    for i in 0..3 {
+        let p = policy(mut state, input)?
+        assert p.attempt == i + 2
+        assert p.decision.contains("true")
+    }
+    assert policy(mut state, input)?.decision == r#"{"retry":false}"#
+    let next = policy(mut state, r#"{"cause":{"reason":{"_tag":"Provider"}},"retry":true,"random":0.5}"#)?
+    assert next.decision == r#"{"retry":false}"#
+}
+
+test "hook and wait preserve field order and account for bus latency" {
+    let input = r#"{"sessionID":"s","agent":"a","model":{"id":"m","providerID":"p"},"error":{"type":"test","message":"busy"},"assistantMessageID":"msg","cause":{"reason":{"_tag":"Provider"}},"retry":true,"random":0.5000000001}"#
+    let state = make()
+    let p = policy(mut state, input)?
+    assert event(p, input)? == r#"{"sessionID":"s","agent":"a","model":{"id":"m","providerID":"p"},"error":{"type":"test","message":"busy"},"attempt":2,"decision":{"retry":true,"delay":2000}}"#
+    let schedule = wait(input, finish(p, ""), 1000)?
+    assert schedule.kind == "session.retry.scheduled"
+    assert schedule.payload == r#"{"sessionID":"s","assistantMessageID":"msg","attempt":2,"at":3000,"error":{"type":"test","message":"busy"}}"#
+    assert remaining(schedule, 1080) == 1920
+    assert remaining(schedule, 3001) == 0
+}
+
+test "adapter rejects invalid entropy instead of producing a delay" {
+    assert decide(r#"{"cause":{"reason":{"_tag":"Timeout"}},"retry":true,"random":-3}"#) == ""
+    assert decide(r#"{"cause":{"reason":{"_tag":"Timeout"}},"retry":true,"random":1}"#) == ""
+}
+
+test "invalid callback does not advance the schedule" {
+    let state = make()
+    let input = r#"{"cause":{"reason":{"_tag":"Timeout"}},"retry":true,"random":0.5}"#
+    assert decide("$input{}") == ""
+    assert decide(r#"{"cause":{"reason":{"_tag":"Timeout"}},"retry":true,"random":0.5,"hook":{"retry":true,"delay":1e30}}"#) == ""
+    let bad = policy(mut state, "$input{") ?? Proposal {}
+    assert bad.decision == ""
+    let good = policy(mut state, input)?
+    assert good.attempt == 2
+}
+
+test "wait rejects deadlines outside the exact JavaScript integer range" {
+    let input = r#"{"sessionID":"s","assistantMessageID":"m","error":{"type":"test","message":"busy"}}"#
+    let result = try wait(input, r#"{"retry":true,"attempt":2,"delay":2}"#, 9007199254740990)
+    assert result is .Err(_)
+}
