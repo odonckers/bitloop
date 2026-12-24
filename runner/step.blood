@@ -52,7 +52,7 @@ priv fn settle(mut s: Step, tape: std.json.Cursor, phase: Phase, mut policy: run
     let declined = false
     let local = false
     for i in 0..s.tools.len() {
-        if !s.tools[i].called || s.tools[i].hosted { continue }
+        if !s.tools[i].called || s.tools[i].hosted || s.tools[i].settled { continue }
         let ends = ends_turn_tool != "" && ends_turn_tool == s.tools[i].name
         if last && !ends {
             fail_tool(mut s, i, session_error("tool.execution", "Tools are disabled on the last step."))

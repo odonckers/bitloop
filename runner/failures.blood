@@ -16,6 +16,7 @@ priv fn retry_outcome(state: FailureState, fresh: bool) -> str {
 
 priv fn failure_state(s: Step, tape: std.json.Cursor, mut policy: runner.retry.Policy) -> FailureState fails { std.json.Bad, Unsupported } {
     let state = FailureState {}
+    if tape.bool_or("streamInterrupted", false)? || s.defect != "" { return state }
     let eligible = true
     let proposed = true
     let cause = ""
@@ -37,6 +38,8 @@ priv fn failure_state(s: Step, tape: std.json.Cursor, mut policy: runner.retry.P
         }
         eligible = tag != "ContextOverflow" && tag != "PayloadTooLarge" && tag != "MediaLimit"
         state.cause = compact(error)?
+        // step.ts:303-309 suppresses llmError after a publisher failure.
+        if s.provider_failed { return state }
         let classified = runner.errors.classify(state.cause) ?? { fail Unsupported { reason: "provider classification" } }
         let interrupted_read = (tag == "Network" || tag == "Timeout") && reason.str_or("operation", "")? == "read"
         let incomplete = tag == "Provider" && reason.str_or("problem", "")? == "incomplete-stream"

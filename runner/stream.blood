@@ -47,7 +47,7 @@ pub fn hold(mut stream: Stream, request_id: str) fails { std.json.Bad, Unsupport
     let index = stream.step.tools.len()
     for i in 0..stream.step.tools.len() {
         let tool = stream.step.tools[i]
-        if !tool.called || tool.hosted || tool.settled { continue }
+        if !tool.called || tool.hosted || tool.settled || tool.malformed { continue }
         if last && ends != tool.name { fail Unsupported { reason: "last step" } }
         if index != stream.step.tools.len() { fail Unsupported { reason: "concurrent local tool fibers" } }
         index = i

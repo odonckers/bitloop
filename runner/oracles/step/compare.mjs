@@ -22,7 +22,14 @@ const busy = new AIError.Provider({ message: "busy", problem: "internal" })
 const recover = new AIError.Network({ message: "offline", transport: "http", operation: "read", recovery: "retry-full" })
 const hosted = { ...call, providerExecuted: true, native: { test: { call: 1 } } }
 const native = { test: { a: 1, b: "old" }, other: { drop: true } }
+const malformed = {...start, type:"tool-input-error", raw:"{"}
 const cases = {
+  "filter then error": {events:[finish("content-filter")],reason:busy,retryPolicy:{random:0.5}},
+  "filter then rate limit after output": {events:[...text,finish("content-filter")],reason:limited,retryPolicy:{random:0}},
+  "filter then interrupt": {events:[finish("content-filter")],streamInterrupted:true,retryPolicy:{random:0.5}},
+  "malformed then local": {events:[malformed,call,finish("tool-calls")]},
+  "malformed then local end": {events:[start,malformed,call,finish("stop")]},
+  "malformed then hosted": {events:[malformed,hosted,finish("tool-calls")]},
   "step markers": {events:[{type:"step-start",index:0},...text,{type:"step-finish",index:0,reason:"stop"},finish("stop")]},
   "only markers": {events:[{type:"step-start",index:0},{type:"step-finish",index:0,reason:"stop"}]},
   "content filter error": {reason:new AIError.ContentFilter({message:"blocked"}),retryPolicy:{random:0.375}},
