@@ -1,0 +1,100 @@
+namespace runner.request
+
+struct Definitions {
+  names: Vec<str>,
+  event: str,
+  entries: str,
+}
+
+fn definitions(input: std.json.Cursor) -> Definitions fails { std.json.Bad, Unsupported } {
+  let items = input
+  let names = Vec.new<str>()
+  let event = Vec.new<str>()
+  let entries = Vec.new<str>()
+  while true {
+    let .Some(tool) = items.next_elem()? else { break }
+    fields(tool, ["type", "name", "description", "inputSchema"])?
+    require(string(tool, "type")? == "tool", "tool definition")?
+    let name = string(tool, "name")?
+    require(!name.is_empty() && !names.contains(name), "unique tool name")?
+    require(name.byte(0) < 48 || name.byte(0) > 57, "tool key ordering")?
+    let key = quote(name)
+    let description = quote(string(tool, "description")?)
+    let schema = tool.field("inputSchema")?
+    require(string(schema, "type")? == "object", "object schema")?
+    event.push("$key:{\"description\":$description,\"input\":${raw(schema)?}}")
+    entries.push("[$key,${raw(tool)?}]")
+    names.push(move name)
+  }
+  Definitions { names, event: "{${std.text.join(event, ",")}}", entries: "[${std.text.join(entries, ",")}]" }
+}
+
+/// Snapshot.execute input with the definition Map carried as ordered entries.
+pub fn toolRequest(call: str, tools: str) -> str fails { std.json.Bad, Unsupported } {
+  let args = document(call)?
+  fields(args, ["sessionID", "agent", "messageID", "call"])?
+  let _ = string(args, "sessionID")?
+  let _ = string(args, "agent")?
+  let _ = string(args, "messageID")?
+  let event = args.field("call")?
+  fields(event, ["type", "id", "name", "input"])?
+  require(string(event, "type")? == "tool-call", "tool-call")?
+  let _ = string(event, "id")?
+  let _ = event.field("input")?
+  let defs = definitions(document(tools)?)?
+  require(defs.names.contains(string(event, "name")?), "advertised tool")?
+  "${call[0..call.len()-1]},\"definitions\":${defs.entries}}"
+}
+
+fn interaction(value: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
+  fields(value, ["_tag"])?
+  let tag = string(value, "_tag")?
+  require(tag == "Permission.DeclinedError" || tag == "Permission.CancelledError" ||
+    tag == "QuestionTool.CancelledError", "interaction class")?
+  raw(value)?
+}
+
+/// Apply Prepared.executeTool's cause filter to a trusted snapshot Exit.
+pub fn executeTool(input: str) -> str fails { std.json.Bad, Unsupported } {
+  let exit = document(input)?
+  require(string(exit, "_id")? == "Exit", "Exit")?
+  if string(exit, "_tag")? == "Success" {
+    fields(exit, ["_id", "_tag", "value"])?
+    let result = exit.field("value")?
+    fields(result, ["content"])?
+    textParts(result.field("content")?, false)?
+    return input.clone()
+  }
+  fields(exit, ["_id", "_tag", "cause"])?
+  require(string(exit, "_tag")? == "Failure", "Failure")?
+  let cause = exit.field("cause")?
+  fields(cause, ["_id", "reasons"])?
+  require(string(cause, "_id")? == "Cause", "Cause")?
+  let reasons = cause.field("reasons")?
+  let first = ""
+  let count: u64 = 0
+  while true {
+    let .Some(reason) = reasons.next_elem()? else { break }
+    count = count + 1
+    let tag = string(reason, "_tag")?
+    if tag == "Die" {
+      fields(reason, ["_tag", "defect"])?
+      let value = interaction(reason.field("defect")?)?
+      if first.is_empty() { first = move value }
+    } else {
+      require(tag == "Fail", "reason")?
+      fields(reason, ["_tag", "error"])?
+      let err = reason.field("error")?
+      fields(err, ["_tag", "message", "error"])?
+      require(string(err, "_tag")? == "Tool.Error", "Tool.Error")?
+      let _ = string(err, "message")?
+      if err.get_field("error")? is .Some(inner) {
+        let value = interaction(inner)?
+        if first.is_empty() { first = move value }
+      }
+    }
+  }
+  require(count > 0, "nonempty cause")?
+  if first.is_empty() { return input.clone() }
+  "{\"_id\":\"Exit\",\"_tag\":\"Failure\",\"cause\":{\"_id\":\"Cause\",\"reasons\":[{\"_tag\":\"Fail\",\"error\":$first}]}}"
+}

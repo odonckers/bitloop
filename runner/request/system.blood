@@ -1,0 +1,55 @@
+namespace runner.request
+
+// OpenCode session/system-prompt.ts and session/runner/prompt/system.txt (MIT).
+fn defaultPrompt(names: Vec<str>) -> str {
+  let template = r#"You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.
+
+# Harness
+- Responses are rendered as GitHub-flavored Markdown.
+- `<system-update>` blocks are harness instructions, not user-authored content. Read and follow them.
+- Background work is reported as harness input: user-role messages containing `<background-result>` XML. They are not the user speaking, and never something you write yourself: do not reproduce the XML in your own output. Distinguish them by the `<background-result>` opening tag.
+- Run independent tool calls in parallel. They run at the same time, so they can't depend on each other.
+${OPENCODE_TOOL_GUIDANCE}
+
+# Communication
+- Use clear file paths when referring to files.
+- Keep responses clear and concise, and avoid unnecessary technical jargon.
+
+# Working in codebases
+- Keep changes consistent with the structure, naming, style, and patterns of the surrounding code.
+- Treat unfamiliar files or changes as potential user work and investigate before deleting or overwriting them.
+"#
+  let lines = Vec.new<str>()
+  if names.contains("shell") {
+    lines.push("- Prefer dedicated tools over shell commands; fall back to the shell when a tool cannot do what you need.")
+    lines.push(r#"- Do not chain shell commands with separators like `echo "====";` or `printf '---'`; the output becomes noisy in a way that makes the user's side of the conversation worse."#)
+  }
+  if names.contains("write") {
+    lines.push("- Use the write tool to create files or completely replace their content. Prefer using the edit tool for targeted changes.")
+  }
+  if names.contains("edit") {
+    lines.push("- Use the edit tool for targeted changes to existing text files. It replaces the exact text in `oldString` with `newString`, and the values must differ. By default, `oldString` must occur exactly once. If it occurs multiple times, include more surrounding context to make it unique or set `replaceAll` to true to replace every occurrence.")
+  }
+  template.replace(r#"${OPENCODE_TOOL_GUIDANCE}"#, std.text.join(lines, "\n"))
+}
+
+/// System portion of baseTranscript, starting with already rendered instructions.
+pub fn baseSystem(agentSystem: str, tools: str, initial: str) -> str fails { std.json.Bad, Unsupported } {
+  let defs = definitions(document(tools)?)?
+  let prompt = if agentSystem.is_empty() { defaultPrompt(defs.names) } else { agentSystem.clone() }
+  let sources = document(initial)?
+  let lines = Vec.new<str>()
+  while true {
+    let .Some(source) = sources.next_elem()? else { break }
+    fields(source, ["key", "text"])?
+    let _ = string(source, "key")?
+    lines.push(string(source, "text")?)
+  }
+  let text = std.text.join(lines, "\n\n")
+  let parts = Vec.new<str>()
+  if !prompt.is_empty() { parts.push("{\"type\":\"text\",\"text\":${quote(prompt)}}") }
+  if !text.is_empty() {
+    parts.push("{\"type\":\"text\",\"text\":${quote(text)},\"metadata\":{\"experimental\":{\"instructions\":$initial}}}")
+  }
+  "[${std.text.join(parts, ",")}]"
+}

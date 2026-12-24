@@ -1,0 +1,148 @@
+namespace runner.request
+
+fn outputLimit(kind: str, limit: std.json.Cursor, input: std.json.Cursor) -> u64 fails { std.json.Bad, Unsupported } {
+  fields(limit, ["context", "output"])?
+  let context = limit.field("context")?.as_u64()?
+  let output = limit.field("output")?.as_u64()?
+  let requested = if output == 0 { 32000 } else { std.num.min(output, 256000) }
+  let .Some(tokens) = input.get_field("inputTokens")? else { return requested }
+  fields(tokens, ["measured", "estimated"])?
+  let measured = tokens.field("measured")?.as_u64()?
+  let estimated = tokens.field("estimated")?.as_u64()?
+  require(context <= 4294967295 && measured <= 4294967295 && estimated <= 4294967295, "token range")?
+  if context == 0 { return requested }
+  let factor: f64 = if kind == "compaction" { 1.0 } else { 0.99 }
+  let room = (context.to_f64() * factor).floor() - measured.to_f64() - (estimated.to_f64() * 1.15).ceil()
+  std.num.min(requested, std.num.max(1024.0, room).to_u64())
+}
+
+fn cacheKey(id: str) -> str {
+  if id.len() != 68 || !id.starts_with("ses_") { return id.clone() }
+  for i in 4..68 {
+    let b = id.byte(i)
+    if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) { return id.clone() }
+  }
+  id[4..68].clone()
+}
+
+fn route(session: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
+  fields(session, ["id", "projectID", "parentID", "fork"])?
+  let id = string(session, "id")?
+  let project = quote(string(session, "projectID")?)
+  let affinity = id.clone()
+  let parent = ""
+  let legacy = ""
+  if session.get_field("fork")? is .Some(fork) {
+    fields(fork, ["sessionID"])?
+    affinity = string(fork, "sessionID")?
+  }
+  if session.get_field("parentID")? is .Some(value) {
+    affinity = value.as_str()?
+    require(!affinity.is_empty(), "parentID")?
+    parent = ",\"x-opencode-parent-session-id\":${quote(affinity)}"
+    legacy = ",\"x-parent-session-id\":${quote(affinity)}"
+  }
+  let key = quote(affinity)
+  let headers = "{\"x-opencode-session-id\":${quote(id)}$parent,\"x-session-affinity\":$key,\"X-Session-Id\":$key$legacy"
+  headers.push(",\"x-opencode-session\":$key,\"User-Agent\":\"opencode/unknown/unknown/opencode\",\"x-opencode-project\":$project,\"x-opencode-client\":\"opencode\"}")
+  "\"http\":{\"headers\":$headers},\"affinity\":${quote(cacheKey(affinity))}"
+}
+
+fn historyParts(role: str, content: std.json.Cursor) fails { std.json.Bad, Unsupported } {
+  let items = content
+  while true {
+    let .Some(part) = items.next_elem()? else { break }
+    let kind = string(part, "type")?
+    if kind == "text" && role != "tool" {
+      fields(part, ["type", "text"])?
+      let _ = string(part, "text")?
+    } else if kind == "tool-call" && role == "assistant" {
+      fields(part, ["type", "id", "name", "input"])?
+      let _ = string(part, "id")?
+      let _ = string(part, "name")?
+      let _ = part.field("input")?
+    } else if kind == "tool-result" && role == "tool" {
+      fields(part, ["type", "id", "name", "result"])?
+      let _ = string(part, "id")?
+      let _ = string(part, "name")?
+      let result = part.field("result")?
+      fields(result, ["type", "value"])?
+      if string(result, "type")? == "content" {
+        textParts(result.field("value")?, false)?
+      } else {
+        require(string(result, "type")? == "text", "tool result")?
+        let _ = string(result, "value")?
+      }
+    } else { fail Unsupported { part: "history part" } }
+  }
+}
+
+fn history(messages: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
+  let items = messages
+  let out = Vec.new<str>()
+  while true {
+    let .Some(message) = items.next_elem()? else { break }
+    fields(message, ["id", "role", "content", "metadata"])?
+    let prefix = ""
+    if message.get_field("id")? is .Some(id) {
+      prefix = "\"id\":${quote(id.as_str()?)},"
+    }
+    let role = string(message, "role")?
+    require(role == "user" || role == "assistant" || role == "tool", "message role")?
+    let content = message.field("content")?
+    historyParts(role, content)?
+    out.push("{$prefix\"role\":${quote(role)},\"content\":${raw(content)?}}")
+  }
+  "[${std.text.join(out, ",")}]"
+}
+
+fn localModel(resolved: std.json.Cursor) fails { std.json.Bad, Unsupported } {
+  fields(resolved, ["model", "ref", "capabilities", "cost", "limit"])?
+  let model = resolved.field("model")?
+  fields(model, ["kind", "id", "provider", "api", "auth"])?
+  let reference = resolved.field("ref")?
+  fields(reference, ["id", "providerID"])?
+  require(string(model, "kind")? == "language" && string(model, "provider")? == "test", "test model")?
+  require(string(reference, "id")? == string(model, "id")? && string(reference, "providerID")? == "test", "model ref")?
+  require(raw(model.field("auth")?)? == r#"{"type":"none"}"#, "auth")?
+  let api = model.field("api")?
+  fields(api, ["name", "kind", "baseURL", "metadataKey", "nativeKeys"])?
+  require(string(api, "name")? == "chat-completions" && string(api, "baseURL")? == "https://provider.invalid/v1", "local API")?
+  require(string(api, "kind")? == "language" && string(api, "metadataKey")? == "openai", "language API")?
+  let _: Vec<str> = api.field("nativeKeys")?.decode()?
+  require(raw(resolved.field("capabilities")?)? == r#"{"tools":true,"input":["text"],"output":["text"]}"#, "capabilities")?
+  require(raw(resolved.field("cost")?)? == "[]", "cost")?
+}
+
+/// No registered hooks. Return the serializable event, LLM request and stream options.
+pub fn prepare(kind: str, input: str) -> str fails { std.json.Bad, Unsupported } {
+  require(kind == "primary" || kind == "generate" || kind == "compaction" || kind == "title", "kind")?
+  let data = document(input)?
+  fields(data, ["session", "agent", "model", "tools", "system", "messages", "inputTokens"])?
+  let session = data.field("session")?
+  let id = quote(string(session, "id")?)
+  let agent = quote(string(data, "agent")?)
+  let model = data.field("model")?
+  localModel(model)?
+  let system = data.field("system")?
+  textParts(system, true)?
+  let messages = data.field("messages")?
+  let tools = "[]"
+  if data.get_field("tools")? is .Some(snapshot) {
+    fields(snapshot, ["definitions"])?
+    tools = raw(snapshot.field("definitions")?)?
+  }
+  let defs = definitions(document(tools)?)?
+  let tokens = outputLimit(kind, model.field("limit")?, data)?
+  let event = "{\"sessionID\":$id,\"model\":${raw(model.field("ref")?)?},\"system\":${raw(system)?},\"messages\":${raw(messages)?}"
+  let request = "{\"model\":${raw(model.field("model")?)?},\"system\":${raw(system)?},\"messages\":${history(messages)?}"
+  if kind == "title" {
+    event.push(",\"options\":{}}")
+    request.push(",\"tools\":[]")
+  } else {
+    event.push(",\"options\":{\"maxTokens\":$tokens},\"agent\":$agent,\"tools\":${defs.event}}")
+    request.push(",\"tools\":$tools,\"maxTokens\":$tokens")
+  }
+  request.push(",${route(session)?}}")
+  "{\"event\":$event,\"request\":$request,\"options\":{}}"
+}

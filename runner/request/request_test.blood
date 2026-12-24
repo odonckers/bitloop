@@ -1,0 +1,38 @@
+namespace runner.request
+
+test "unwraps a plugin's interaction failure without replacing the interaction" {
+  let input = r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Fail","error":{"_tag":"Tool.Error","message":"oops","error":{"_tag":"QuestionTool.CancelledError"}}}]}}"#
+  assert executeTool(input)? == r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Fail","error":{"_tag":"QuestionTool.CancelledError"}}]}}"#
+}
+
+test "preserves instruction order and the agent override" {
+  let sources = r#"[{"key":"first","text":"A"},{"key":"second","text":"B"}]"#
+  assert baseSystem("override", "[]", sources)? == r#"[{"type":"text","text":"override"},{"type":"text","text":"A\n\nB","metadata":{"experimental":{"instructions":[{"key":"first","text":"A"},{"key":"second","text":"B"}]}}}]"#
+}
+
+test "does not interpret unknown request kinds or a malformed tool snapshot" {
+  assert (prepare("chat", "{}") ?? "") == ""
+  assert (toolRequest("{}", "[]") ?? "") == ""
+}
+
+test "refuses a call absent from the advertised definitions" {
+  let call = r#"{"sessionID":"ses_reference","agent":"build","messageID":"msg_read","call":{"type":"tool-call","id":"call_read","name":"read","input":{"filePath":"value.js"}}}"#
+  assert (toolRequest(call, "[]") ?? "") == ""
+  let tools = r#"[{"type":"tool","name":"read","description":"","inputSchema":{"type":"object"}}]"#
+  assert toolRequest(call, tools)?.ends_with(r#","definitions":[["read",{"type":"tool","name":"read","description":"","inputSchema":{"type":"object"}}]]}"#)
+}
+
+test "keeps plain tool failures and rejects unknown defects and non-text results" {
+  let plain = r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Fail","error":{"_tag":"Tool.Error","message":"oops"}}]}}"#
+  assert executeTool(plain)? == plain
+  let defect = r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Die","defect":{"_tag":"unknown"}}]}}"#
+  assert (executeTool(defect) ?? "") == ""
+  let file = r#"{"_id":"Exit","_tag":"Success","value":{"content":[{"type":"file"}]}}"#
+  assert (executeTool(file) ?? "") == ""
+}
+
+test "refuses extra fields, duplicate keys and trailing values" {
+  assert (baseSystem("", "[]", r#"[{"key":"a","text":"b","extra":1}]"#) ?? "") == ""
+  assert (baseSystem("", "[]", r#"[{"key":"a","text":"b","text":"c"}]"#) ?? "") == ""
+  assert (baseSystem("", "[]", "[][]") ?? "") == ""
+}
