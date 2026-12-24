@@ -1,0 +1,71 @@
+namespace heme
+
+// One deterministic provider step. No services or persistent conversation.
+@derive(Copy, Eq)
+priv enum Tool { Count, Read, Edit, Test, Done }
+
+priv fn plan(text: str) -> Tool {
+    if text == "heme edit" { return Tool.Edit }
+    if text == "heme sequence" { return Tool.Read }
+    Tool.Count
+}
+
+priv fn after(tool: Tool, ok: bool, sequence: bool) -> Tool {
+    if !ok || !sequence { return Tool.Done }
+    match tool {
+        .Read => Tool.Edit
+        .Edit => Tool.Test
+        _ => Tool.Done
+    }
+}
+
+priv struct Session {
+    initialized: bool = false
+    opened: bool = false
+    prompt_id: str = ""
+    sequence: bool = false
+    hold: bool = false
+    size: u64 = 0
+    tool: Tool = Tool.Done
+    serial: u64 = 0
+}
+
+priv fn title(tool: Tool) -> str {
+    match tool {
+        .Read => "Check heme-input.txt for the synthetic input"
+        .Edit => "Create heme-proof.txt containing approved and a newline"
+        .Test => "Verify heme-proof.txt contains approved and a newline"
+        .Count => "Count UTF-8 bytes in the prompt"
+        .Done => "Finished"
+    }
+}
+
+priv fn kind(tool: Tool) -> str {
+    match tool {
+        .Read => "read"
+        .Edit => "edit"
+        .Test => "read"
+        _ => "other"
+    }
+}
+
+priv fn arguments(tool: Tool) -> str {
+    match tool {
+        .Read => r#"{"path":"heme-input.txt"}"#
+        .Edit => r#"{"path":"heme-proof.txt","text":"approved\n"}"#
+        .Test => r#"{"path":"heme-proof.txt","equals":"approved\n"}"#
+        _ => r#"{"unit":"utf8_bytes"}"#
+    }
+}
+
+test "only exact synthetic prompts can select a file tool" {
+    assert plan("heme edit") == Tool.Edit
+    assert plan("heme sequence") == Tool.Read
+    assert plan("prefix heme edit") == Tool.Count
+}
+
+test "denied tools never continue" {
+    assert after(Tool.Read, false, true) == Tool.Done
+    assert after(Tool.Read, true, true) == Tool.Edit
+    assert after(Tool.Edit, false, true) == Tool.Done
+}

@@ -1,0 +1,56 @@
+namespace heme.model
+
+// A separate entry for transports. The ACP worker links the same pure
+// plan/after functions directly. No child processes, keys or host services.
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
+    let lines = std.io.StdinLineReader.new(std.io.Options.bounded(1048576))
+    while lines.next_line()? is .Some(line) {
+        let output = heme.provider_frame(line) ?? r#"{"type":"error","reason":"invalid_request"}"#
+        std.sys.Stdio.write_out("$output\n")?
+    }
+}
+
+namespace heme
+
+priv const INVALID: str = r#"{"type":"error","reason":"invalid_request"}"#
+
+pub fn provider_frame(line: str) -> str fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(line)
+    doc.skip_value()?
+    let frame = std.json.Cursor.new(line)
+    if !doc.at_end() || !unique(frame)? { return INVALID }
+    let tag = frame.field("type")?.as_str()?
+    if tag == "cancel" { return r#"{"type":"stop","reason":"cancelled"}"# }
+    if tag == "start" {
+        let text = frame.field("text")?.as_str()?
+        if text == "" { return INVALID }
+        return proposal(plan(text))
+    }
+    if tag != "feedback" { return INVALID }
+    let name = frame.field("name")?.as_str()?
+    let tool = match name {
+        "read" => Tool.Read
+        "edit" => Tool.Edit
+        "test" => Tool.Test
+        "count" => Tool.Count
+        _ => return INVALID
+    }
+    proposal(after(tool, frame.field("ok")?.as_bool()?, frame.bool_or("sequence", false)?))
+}
+
+priv fn proposal(tool: Tool) -> str {
+    let name = match tool {
+        .Read => "read"
+        .Edit => "edit"
+        .Test => "test"
+        .Count => "count"
+        .Done => return r#"{"type":"stop","reason":"end_turn"}"#
+    }
+    "{\"type\":\"tool\",\"name\":\"$name\",\"input\":${arguments(tool)}}"
+}
+
+test "provider cannot interpret a grant or schedule a turn" {
+    assert provider_frame(r#"{"type":"grant"}"#)? == INVALID
+    assert provider_frame(r#"{"type":"schedule"}"#)? == INVALID
+    assert provider_frame(r#"{"type":"feedback","name":"edit","ok":true,"sequence":true}"#)? == proposal(Tool.Test)
+}

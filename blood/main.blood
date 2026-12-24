@@ -1,0 +1,106 @@
+namespace heme
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
+    let lines = std.io.StdinLineReader.new(std.io.Options.bounded(1048576))
+    let session = Session {}
+    while lines.next_line()? is .Some(line) {
+        let out = handle(mut session, line) ?? error_frame("null", -32600, "Invalid frame")
+        if out != "" { std.sys.Stdio.write_out(out)? }
+    }
+}
+
+priv fn unique(obj: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let keys: Set<str> = Set.new()
+    let fields = obj
+    while fields.next_field()? is .Some(field) {
+        if !keys.insert(field.key_str()?) { return false }
+    }
+    true
+}
+
+priv fn cancel(mut s: Session) -> str {
+    if s.prompt_id == "" { return "" }
+    let pending = if s.tool == Tool.Done { "" } else { settle(s, false, "Cancelled") }
+    let done = finish(mut s, "cancelled", "Cancelled")
+    "$pending$done"
+}
+
+priv fn decision(mut s: Session, frame: std.json.Cursor, id: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    if s.tool == Tool.Done || id != "\"grant-${s.serial}\"" { return "" }
+    if frame.get_field("error")?.is_some() { return cancel(mut s) }
+    let result = frame.field("result")?
+    let choice = result.field("outcome")?
+    if !unique(result)? || !unique(choice)? { return cancel(mut s) }
+    if choice.str_or("outcome", "")? != "selected" { return cancel(mut s) }
+    let allow = choice.str_or("optionId", "")? == "allow_once"
+    let ok = allow && (execute(s.tool) ?? false)
+    let feedback = if !allow { "Denied" } else if !ok { "Fixture check or exclusive create failed" } else {
+        match s.tool {
+            .Count => "${s.size} UTF-8 bytes"
+            .Read => "read ok"
+            .Edit => "edit ok"
+            .Test => "test ok"
+            .Done => "Done"
+        }
+    }
+    let event = settle(s, ok, feedback)
+    s.tool = after(s.tool, ok, s.sequence)
+    if s.tool != Tool.Done {
+        let next = request(mut s)
+        return "$event$next"
+    }
+    if s.hold && ok { return "$event${message("heme approved")}" }
+    let done = finish(mut s, "end_turn", feedback)
+    "$event$done"
+}
+
+priv fn handle(mut s: Session, line: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(line)
+    doc.skip_value()?
+    let frame = std.json.Cursor.new(line)
+    if !doc.at_end() || !unique(frame)? || frame.str_or("jsonrpc", "")? != "2.0" {
+        return error_frame("null", -32600, "Invalid frame")
+    }
+    let method = frame.str_or("method", "")?
+    let id = if frame.get_field("id")? is .Some(key) {
+        if key.kind()? == std.json.Kind.Str { std.json.encode(key.as_str()?) } else { std.json.encode(key.as_u64()?) }
+    } else { "" }
+    if method == "" {
+        if frame.get_field("method")?.is_some() { return error_frame("null", -32600, "Empty method") }
+        return decision(mut s, frame, id) ?? cancel(mut s)
+    }
+    if method == "session/cancel" && frame.field("params")?.str_or("sessionId", "")? == "heme" {
+        return cancel(mut s)
+    }
+    if id == "" { return "" }
+    if method == "initialize" && !s.initialized {
+        if frame.field("params")?.u64_or("protocolVersion", 0)? != 1 {
+            return error_frame(id, -32602, "Expected ACP v1")
+        }
+        s.initialized = true
+        return reply(id, r#"{"protocolVersion":1,"agentInfo":{"name":"heme","version":"0.1.0"},"agentCapabilities":{},"authMethods":[]}"#)
+    }
+    if method == "session/new" && s.initialized && !s.opened {
+        let servers = frame.field("params")?.field("mcpServers")?
+        if servers.next_elem()?.is_some() { return error_frame(id, -32602, "MCP unavailable") }
+        s.opened = true
+        return reply(id, r#"{"sessionId":"heme"}"#)
+    }
+    if method != "session/prompt" { return error_frame(id, -32601, "Unsupported method") }
+    let params = frame.field("params")?
+    if !s.opened || params.str_or("sessionId", "")? != "heme" || s.prompt_id != "" {
+        return error_frame(id, -32602, "No idle session")
+    }
+    let blocks = params.field("prompt")?
+    let text = ""
+    while blocks.next_elem()? is .Some(block) {
+        if block.str_or("type", "")? == "text" { text = block.field("text")?.as_str()? }
+    }
+    if text == "" { return error_frame(id, -32602, "Expected text") }
+    s.prompt_id = id.clone()
+    s.size = text.len()
+    s.sequence = text == "heme sequence"
+    s.hold = text == "heme hold"
+    s.tool = plan(text)
+    request(mut s)
+}
