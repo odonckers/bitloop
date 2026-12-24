@@ -77,3 +77,14 @@ test "native result validation rejects media, invalid pages and non-object metad
   assert (executeTool(page.replace("1", "0")) ?? "") == ""
   assert (executeTool(page.replace("{}", "false")) ?? "") == ""
 }
+
+test "context accepts freeform text and preserves the identity hook position" {
+  let execute = r#"{"type":"tool","name":"execute","description":"code","inputSchema":{"type":"object","properties":{"code":{"type":"string"}}},"outputSchema":{"type":"object"},"freeform":{"type":"text","field":"code"}}"#
+  let defs = "[$execute]"
+  assert baseSystem("", defs, "[]")? == baseSystem("", "[]", "[]")?
+  let instructions = r#"[{"key":"k","text":"note"}]"#
+  let ref = r#"{"id":"m","providerID":"p"}"#
+  let parts = primarySystem("agent", defs, instructions, "Model", ref)?
+  assert parts == r##"[{"type":"text","text":"agent"},{"type":"text","text":"# Your Model\n- Name: Model\n- Provider ID: p\n- Model ID: m"},{"type":"text","text":"note","metadata":{"experimental":{"instructions":[{"key":"k","text":"note"}]}}}]"##
+  assert (baseSystem("", defs.replace("\"field\":\"code\"", "\"field\":\"missing\""), "[]") ?? "") == ""
+}

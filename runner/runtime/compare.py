@@ -24,12 +24,14 @@ def drive(binary, oracle, observed, flow, names):
                     model=dict(model=model, ref=dict(id=model["id"], providerID=model["provider"]),
                                capabilities=dict(tools=True, input=["text"], output=["text"]),
                                cost=[], limit=dict(context=0, output=context["maxTokens"])),
-                    system=context["system"], tools=dict(definitions=context["tools"]))
+                    tools=dict(definitions=context["tools"]))
+    instructions = context["system"][-1]["metadata"]["experimental"]["instructions"]
     tapes = [json.loads((oracle / name / "input.json").read_bytes()) for name in names]
     text = tapes[0]["messages"][0]["content"][0]["text"]
     lines = []
     for index, tape in enumerate(tapes):
         lines.append(f"msg_turn_{index+2}")
+        lines.append(obs.get("events", {}).get(str(index), ""))
         lines.extend(map(compact, tape["events"]))
         lines.append("")
         if "decision" in tape:
@@ -39,7 +41,7 @@ def drive(binary, oracle, observed, flow, names):
             else:
                 effect.update(owner=obs["owner"], interruptor=obs["interruptor"])
             lines.append(compact(effect))
-    argv = [binary, compact(settings), text, compact(obs["delta"])]
+    argv = [binary, compact(settings), text, compact(obs["delta"]), compact(instructions)]
     result = subprocess.run(argv, input=("\n".join(lines)+"\n").encode(), stdout=subprocess.PIPE, timeout=30)
     actual = result.stdout
     expected = (oracle / f"{flow}.jsonl").read_bytes()
@@ -75,7 +77,34 @@ def verify(source, work):
     probe(separate, source, observations)
     drive(binary, actual, observations, "approved", ["read", "edit", "test", "stop"])
     drive(binary, actual, observations, "rejected", ["denied"])
-    for flow, names in [("mixed", ["read", "denied"]), ("reasoning", ["stop"])]:
+    # Observe IDs in the independent run. Never pass expected trace rows to Blood.
+    turn = oracle / "turn.ts"
+    turn.write_text(turn.read_text().replace("const result = publish(definition, data, options)", """
+      const result = publish(definition, data, options)
+      if (type === "session.synthetic" && typeof obs !== "undefined") {
+        return result.pipe(Effect.tap(() => Effect.sync(() => {
+          obs.events ??= {}
+          obs.events[message - 1] = "evt_turn_" + event
+        })))
+      }
+    """))
+    cases = [("mixed", ["read", "denied"])]
+    for mode in ("length", "empty"):
+        names = []
+        for n in range(3):
+            name = mode + str(n)
+            names.append(name)
+            path = oracle / name / "input.json"
+            path.parent.mkdir()
+            tape = json.loads((oracle / "stop/input.json").read_bytes())
+            if mode == "length":
+                tape["events"][-1]["reason"] = "length"
+            else:
+                tape["events"] = [dict(type="finish", reason="stop")]
+            path.write_text(compact(tape))
+        cases.extend([(mode, [names[0], "stop"]), (mode+"max", names)])
+    cases.append(("reasoning", ["stop"]))
+    for flow, names in cases:
         if flow == "reasoning":
             path = oracle / "stop/input.json"
             tape = json.loads(path.read_bytes())

@@ -74,8 +74,21 @@ priv fn fixture(snapshot: str, input: str) -> Execution needs { std.sys.Stdio }
   .Snapshot { exit, owner: tape.u64_or("owner", 0)?, interruptor: tape.opt_u64("interruptor")? }
 }
 
+priv fn preparedSettings(args: Vec<str>) -> str fails { std.json.Bad, std.Malformed, runner.request.Unsupported } {
+  let config = args[0]
+  let doc = std.json.Cursor.new(config)
+  let defs = raw(doc.field("tools")?.field("definitions")?)?
+  let ref = doc.field("model")?.field("ref")?
+  let system = runner.request.primarySystem("", defs, args[3], ref.field("id")?.as_str()?, raw(ref)?)?
+  "${config[..config.len()-1]},\"system\":$system}"
+}
+
 layer Replay: Host needs { std.sys.Stdio, std.sys.Env } {
-  fn load(step: u64) -> Loaded { Loaded { settings: std.os.args()[0].clone() } }
+  fn load(step: u64) -> Loaded fails { runner.Unsupported } {
+    let id = line()?
+    let data = preparedSettings(std.os.args()) ?? fail runner.Unsupported { reason: "system prompt" }
+    Loaded { settings: move data, syntheticEventID: move id }
+  }
   fn messageID() -> str fails { runner.Unsupported } { line()? }
   fn now() -> u64 { 0 }
   fn random() -> f64 { 0.5 }

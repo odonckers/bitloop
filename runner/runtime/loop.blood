@@ -4,6 +4,7 @@ pub struct Loaded {
   settings: str
   context: Option<u64> = .None
   steps: Option<u64> = .None
+  syntheticEventID: str = ""
 }
 
 pub enum Execution {
@@ -50,6 +51,7 @@ pub fn run(mut turn: Turn) needs { Host, runner.provider.AI, runner.provider.Pub
     if assistant.is_empty() { fail runner.Unsupported { reason: "empty assistant id" } }
     let step = runner.outer.currentStep(turn.session)
     let loaded = Host.load(step)?
+    runner.outer.bindSynthetic(mut turn.session, loaded.syntheticEventID)?
     let config = std.json.Cursor.new(loaded.settings)
     let model = config.field("model")?
     let ref = raw(model.field("ref")?)?

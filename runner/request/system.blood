@@ -35,6 +35,21 @@ ${OPENCODE_TOOL_GUIDANCE}
 
 /// System portion of baseTranscript, starting with already rendered instructions.
 pub fn baseSystem(agentSystem: str, tools: str, initial: str) -> str fails { std.json.Bad, Unsupported } {
+  render(agentSystem, tools, initial, "")?
+}
+
+/// IdentityPlugin.context inserts a successfully resolved model after the first part.
+pub fn primarySystem(agentSystem: str, tools: str, initial: str, name: str, modelRef: str)
+    -> str fails { std.json.Bad, Unsupported } {
+  let reference = document(modelRef)?
+  fields(reference, ["id", "providerID"])?
+  let provider = string(reference, "providerID")?
+  let id = string(reference, "id")?
+  let identity = "# Your Model\n- Name: $name\n- Provider ID: $provider\n- Model ID: $id"
+  render(agentSystem, tools, initial, identity)?
+}
+
+priv fn render(agentSystem: str, tools: str, initial: str, identity: str) -> str fails { std.json.Bad, Unsupported } {
   let defs = definitions(document(tools)?)?
   let prompt = if agentSystem.is_empty() { defaultPrompt(defs.names) } else { agentSystem.clone() }
   let sources = document(initial)?
@@ -48,6 +63,7 @@ pub fn baseSystem(agentSystem: str, tools: str, initial: str) -> str fails { std
   let text = std.text.join(lines, "\n\n")
   let parts = Vec.new<str>()
   if !prompt.is_empty() { parts.push("{\"type\":\"text\",\"text\":${quote(prompt)}}") }
+  if !identity.is_empty() { parts.push("{\"type\":\"text\",\"text\":${quote(identity)}}") }
   if !text.is_empty() {
     parts.push("{\"type\":\"text\",\"text\":${quote(text)},\"metadata\":{\"experimental\":{\"instructions\":$initial}}}")
   }

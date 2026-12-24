@@ -7,7 +7,7 @@ struct Definitions {
 }
 
 priv fn definitions(input: std.json.Cursor) -> Definitions fails { std.json.Bad, Unsupported } {
-  snapshotDefinitions(input, false)?
+  snapshotDefinitions(input, true)?
 }
 
 fn snapshotDefinitions(input: std.json.Cursor, host: bool) -> Definitions fails { std.json.Bad, Unsupported } {
@@ -24,8 +24,19 @@ fn snapshotDefinitions(input: std.json.Cursor, host: bool) -> Definitions fails 
     }
     require(string(tool, "type")? == "tool", "tool definition")?
     let name = string(tool, "name")?
-    if !host && tool.get_field("outputSchema")?.is_some() {
-      require(raw(tool)? == fileDefinition(name)?, "unqualified native definition")?
+    if tool.get_field("outputSchema")? is .Some(output) {
+      require(output.kind()? == std.json.Kind.Object, "output schema")?
+      let properties = tool.field("inputSchema")?.get_field("properties")?
+      if !host || (properties is .Some(props) && props.get_field("path")?.is_some()) {
+        require(raw(tool)? == fileDefinition(name)?, "unqualified native definition")?
+      }
+    }
+    if tool.get_field("freeform")? is .Some(freeform) {
+      fields(freeform, ["type", "field"])?
+      require(string(freeform, "type")? == "text", "freeform type")?
+      let key = string(freeform, "field")?
+      let field = tool.field("inputSchema")?.field("properties")?.field(key)?
+      require(string(field, "type")? == "string", "freeform text field")?
     }
     require(!name.is_empty() && !names.contains(name), "unique tool name")?
     require(name.byte(0) < 48 || name.byte(0) > 57, "tool key ordering")?
