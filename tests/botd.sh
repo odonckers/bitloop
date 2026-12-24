@@ -32,7 +32,7 @@ for n in {1..150}; do
 done
 [[ -S "$XDG_RUNTIME_DIR/botd/server.sock" ]]
 
-for action in reject_once allow_once; do
+for action in reject_once allow_once loss; do
   mkdir "$root/$action"
   cd "$root/$action"
   git init -q
@@ -43,13 +43,45 @@ for action in reject_once allow_once; do
     sleep 0.1
   done
   [[ -n "$request" && ! -e heme-proof.txt ]]
-  botd decide "$request" "$action"
+  if [[ $action = loss ]]; then
+    # Pin the process before checking its executable and unique disposable cwd.
+    python3 - "$1" <<'PY'
+import os
+from pathlib import Path
+import signal
+import sys
+
+for proc in Path("/proc").glob("[0-9]*"):
+    try:
+        if not (proc / "cwd").samefile(Path.cwd()):
+            continue
+        fd = os.pidfd_open(int(proc.name))
+        if (proc / "exe").samefile(sys.argv[1]) and (proc / "cwd").samefile(Path.cwd()):
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+            break
+        os.close(fd)
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        continue
+else:
+    raise SystemExit("no Heme worker in disposable project")
+PY
+  else
+    botd decide "$request" "$action"
+  fi
   for n in {1..100}; do
     botd log --session "$session" >turn.log
     grep -q 'event.turn_settled' turn.log && break
     sleep 0.1
   done
   [[ $(grep -c 'event.turn_settled' turn.log) = 1 ]]
+  if [[ $action = loss ]]; then
+    grep -q 'event.request_resolved.*expired' turn.log
+    grep -q 'event.turn_finishing.*failed' turn.log
+    if botd decide "$request" allow_once; then exit 1; fi
+    [[ ! -e heme-proof.txt ]]
+    echo "worker loss passed"
+    continue
+  fi
   grep -q 'event.usage_recorded' turn.log
   if [[ $action = allow_once ]]; then
     grep -q 'reply.received.*edit ok' turn.log
