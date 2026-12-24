@@ -1,7 +1,7 @@
 namespace runner.request
 
 // OpenCode session/system-prompt.ts and session/runner/prompt/system.txt (MIT).
-fn defaultPrompt(names: Vec<str>) -> str {
+priv fn defaultPrompt(names: Vec<str>) -> str {
   let template = r#"You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.
 
 # Harness

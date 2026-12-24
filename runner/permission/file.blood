@@ -32,7 +32,7 @@ struct PreviewCall {
 
 struct Evaluation { input: Input, rules: Vec<Rule>, effect: str, extra: str }
 
-fn basename(path: str) -> bool {
+priv fn basename(path: str) -> bool {
   if path.is_empty() || path.starts_with(".") || path.len() > 128 { return false }
   for i in 0..path.len() {
     let c = path.byte(i)
@@ -42,7 +42,7 @@ fn basename(path: str) -> bool {
   true
 }
 
-fn file_call(raw: str, mut extra: str) -> FileCall fails { Unsupported } {
+priv fn file_call(raw: str, mut extra: str) -> FileCall fails { Unsupported } {
   let parsed = try compact<FileCall>(raw)
   if parsed is .Ok(call) { return call }
   let edit = compact<PreviewCall>(raw)?
@@ -59,7 +59,7 @@ fn file_call(raw: str, mut extra: str) -> FileCall fails { Unsupported } {
     sessionID: edit.sessionID, agent: edit.agent, source: edit.source }
 }
 
-fn evaluate_tool(id: str, raw: str, options: str, policy: ToolPolicy) -> Evaluation fails { Unsupported } {
+priv fn evaluate_tool(id: str, raw: str, options: str, policy: ToolPolicy) -> Evaluation fails { Unsupported } {
   let extra = r#","save":["*"]"#
   let call = file_call(raw, mut extra)?
   if (call.action != "read" && call.action != "edit") || call.resources.len() != 1 ||

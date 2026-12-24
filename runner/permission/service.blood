@@ -33,7 +33,7 @@ pub fn Service.new() -> Service {
 
 fn success() -> str { r#"{"_id":"Exit","_tag":"Success"}"# }
 
-fn returned(value: str) -> str {
+priv fn returned(value: str) -> str {
   "{\"_id\":\"Exit\",\"_tag\":\"Success\",\"value\":$value}"
 }
 

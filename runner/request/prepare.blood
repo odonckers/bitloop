@@ -1,6 +1,6 @@
 namespace runner.request
 
-fn outputLimit(kind: str, limit: std.json.Cursor, input: std.json.Cursor) -> u64 fails { std.json.Bad, Unsupported } {
+priv fn outputLimit(kind: str, limit: std.json.Cursor, input: std.json.Cursor) -> u64 fails { std.json.Bad, Unsupported } {
   fields(limit, ["context", "output"])?
   let context = limit.field("context")?.as_u64()?
   let output = limit.field("output")?.as_u64()?
@@ -16,7 +16,7 @@ fn outputLimit(kind: str, limit: std.json.Cursor, input: std.json.Cursor) -> u64
   std.num.min(requested, std.num.max(1024.0, room).to_u64())
 }
 
-fn cacheKey(id: str) -> str {
+priv fn cacheKey(id: str) -> str {
   if id.len() != 68 || !id.starts_with("ses_") { return id.clone() }
   for i in 4..68 {
     let b = id.byte(i)
@@ -25,7 +25,7 @@ fn cacheKey(id: str) -> str {
   id[4..68].clone()
 }
 
-fn route(session: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
+priv fn route(session: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
   fields(session, ["id", "projectID", "parentID", "fork"])?
   let id = string(session, "id")?
   let project = quote(string(session, "projectID")?)
@@ -48,7 +48,7 @@ fn route(session: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
   "\"http\":{\"headers\":$headers},\"affinity\":${quote(cacheKey(affinity))}"
 }
 
-fn historyParts(role: str, content: std.json.Cursor) fails { std.json.Bad, Unsupported } {
+priv fn historyParts(role: str, content: std.json.Cursor) fails { std.json.Bad, Unsupported } {
   let items = content
   while true {
     let .Some(part) = items.next_elem()? else { break }
@@ -88,7 +88,7 @@ fn historyParts(role: str, content: std.json.Cursor) fails { std.json.Bad, Unsup
   }
 }
 
-fn history(messages: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
+priv fn history(messages: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
   let items = messages
   let out = Vec.new<str>()
   while true {
@@ -107,7 +107,7 @@ fn history(messages: std.json.Cursor) -> str fails { std.json.Bad, Unsupported }
   "[${std.text.join(out, ",")}]"
 }
 
-fn localModel(resolved: std.json.Cursor) fails { std.json.Bad, Unsupported } {
+priv fn localModel(resolved: std.json.Cursor) fails { std.json.Bad, Unsupported } {
   fields(resolved, ["model", "ref", "capabilities", "cost", "limit"])?
   let model = resolved.field("model")?
   fields(model, ["kind", "id", "provider", "api", "auth"])?

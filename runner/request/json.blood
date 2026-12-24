@@ -32,7 +32,7 @@ fn string(value: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
   value.field(key)?.as_str()?
 }
 
-fn quote(value: str) -> str {
+priv fn quote(value: str) -> str {
   std.json.encode(value)
 }
 

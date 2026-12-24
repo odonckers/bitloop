@@ -40,7 +40,7 @@ layer RefusePublication: Publications {
 test "a publication failure closes the source without another read" {
   provide { OneEvent, RefusePublication } {
     let stream = runner.begin(metadata())?
-    let result = try { pump(mut stream, Prepared { request: "{}" })? } catch {
+    let _ = try { pump(mut stream, Prepared { request: "{}" })? } catch {
       runner.Unsupported { reason } => {
         assert reason == "sink stopped"
         return

@@ -2,7 +2,8 @@
 // Copyright (c) 2025 opencode. MIT notice and source pins in retry.md.
 namespace runner.retry
 
-/// One runner's two schedules and shared attempt and timeout counts.
+/// One logical step's schedules and shared attempt and timeout counts.
+/// Pass the state by mutable reference across attempts. Keep a single owner.
 pub struct Policy {
     priv attempt: u64 = 1,
     priv timeouts: u64 = 0,
@@ -11,7 +12,7 @@ pub struct Policy {
     priv first_offline: u64 = 0,
 }
 
-/// Begin a fresh policy for one runner.
+/// Begin a fresh policy inside each SessionRunner.runStep.
 pub fn make() -> Policy { Policy {} }
 
 /// An empty decision skips the hook. Keep the original delay for invalid overrides.

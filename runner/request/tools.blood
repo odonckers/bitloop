@@ -6,7 +6,7 @@ struct Definitions {
   entries: str,
 }
 
-fn definitions(input: std.json.Cursor) -> Definitions fails { std.json.Bad, Unsupported } {
+priv fn definitions(input: std.json.Cursor) -> Definitions fails { std.json.Bad, Unsupported } {
   let items = input
   let names = Vec.new<str>()
   let event = Vec.new<str>()

@@ -17,21 +17,21 @@ struct Call {
   options: str,
 }
 
-fn check(ok: bool, reason: str) fails { Unsupported } {
+priv fn check(ok: bool, reason: str) fails { Unsupported } {
   if !ok { fail Unsupported { reason: reason.clone() } }
 }
 
-fn q(s: str) -> str { std.json.encode(s) }
+priv fn q(s: str) -> str { std.json.encode(s) }
 
-fn raw(c: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
+priv fn raw(c: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
   std.text.from_utf8_slice(c.raw()?) ?? fail Unsupported { reason: "UTF-8" }
 }
 
-fn string(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+priv fn string(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
   c.field(key)?.as_str()?
 }
 
-fn fields(c: std.json.Cursor, keys: Vec<str>) fails { std.json.Bad, Unsupported } {
+priv fn fields(c: std.json.Cursor, keys: Vec<str>) fails { std.json.Bad, Unsupported } {
   let obj = c
   let seen = Set.new<str>()
   while true {
@@ -42,24 +42,24 @@ fn fields(c: std.json.Cursor, keys: Vec<str>) fails { std.json.Bad, Unsupported 
   }
 }
 
-fn toolError(message: str, extra: str) -> str {
+priv fn toolError(message: str, extra: str) -> str {
   let error = "{\"_tag\":\"Tool.Error\",\"message\":${q(message)}$extra}"
   "{\"_id\":\"Exit\",\"_tag\":\"Failure\",\"cause\":{\"_id\":\"Cause\",\"reasons\":[{\"_tag\":\"Fail\",\"error\":$error}]}}"
 }
 
-fn failure(message: str) -> str { toolError(message, "") }
+priv fn failure(message: str) -> str { toolError(message, "") }
 
-fn success(output: str, text: str, metadata: str) -> str {
+priv fn success(output: str, text: str, metadata: str) -> str {
   let content = "[{\"type\":\"text\",\"text\":${q(text)}}]"
   "{\"_id\":\"Exit\",\"_tag\":\"Success\",\"value\":{\"output\":$output,\"content\":$content,\"metadata\":$metadata}}"
 }
 
-fn assertion(call: Call, name: str, metadata: str) -> str {
+priv fn assertion(call: Call, name: str, metadata: str) -> str {
   let extra = if metadata == "" { "" } else { ",\"metadata\":$metadata" }
   "{\"action\":${q(name)},\"resources\":[${q(call.path)}],\"save\":[\"*\"]$extra,${call.invocation}}"
 }
 
-fn authorize(call: Call, name: str, metadata: str) -> Option<str>
+priv fn authorize(call: Call, name: str, metadata: str) -> Option<str>
     needs { Permission } fails { Unsupported, std.json.Bad } {
   let exit = Permission.assert_permission(assertion(call, name, metadata), call.options)?
   if exit == r#"{"_id":"Exit","_tag":"Success"}"# { return .None }
@@ -86,7 +86,7 @@ fn authorize(call: Call, name: str, metadata: str) -> Option<str>
   .Some(toolError(string(error, "feedback")?, ",\"error\":${raw(error)?}"))
 }
 
-fn validate(name: str, input: std.json.Cursor) -> Option<str> fails { std.json.Bad, Unsupported } {
+priv fn validate(name: str, input: std.json.Cursor) -> Option<str> fails { std.json.Bad, Unsupported } {
   let keys: Vec<str> = if name == "edit" { ["path", "oldString", "newString", "replaceAll"] } else { ["path", "offset", "limit"] }
   fields(input, keys)?
   let issues = Vec.new<str>()
@@ -108,7 +108,7 @@ fn validate(name: str, input: std.json.Cursor) -> Option<str> fails { std.json.B
   .Some(failure("Invalid arguments for tool \"$name\":\n$details\n\nArguments provided:\n$pretty\n\nUpdate the arguments and call the tool again."))
 }
 
-fn safeName(path: str) -> bool {
+priv fn safeName(path: str) -> bool {
   if path.is_empty() || path.starts_with(".") || path.len() > 128 { return false }
   for i in 0..path.len() {
     let c = path.byte(i)

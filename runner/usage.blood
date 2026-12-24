@@ -135,7 +135,7 @@ pub fn record(usage: str, costs: str) -> str {
   "{\"tokens\":${token_json(sized)},\"cost\":${decimal(cost)}}"
 }
 
-fn recorded_tokens(c: std.json.Cursor) -> Tokens {
+priv fn recorded_tokens(c: std.json.Cursor) -> Tokens {
   let t = field(c, "tokens")
   let cache = field(t, "cache")
   Tokens {

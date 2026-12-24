@@ -2,6 +2,7 @@
 namespace runner.permission
 
 /// Outside the recorded OpenCode profile. No permission decision was made.
+@derive(Copy)
 pub struct Unsupported {}
 
 @derive(std.Json)

@@ -61,7 +61,7 @@ test "provider failure forwards the original error to the runner" {
 test "attempt rejects a second source of stream data" {
   let policy = runner.retry.make()
   let stream = Drained { events: "[]", exit: .Success }
-  let result = try { attempt(r#"{"events":[]}"#, stream, mut policy)? } catch {
+  let _ = try { attempt(r#"{"events":[]}"#, stream, mut policy)? } catch {
     runner.Unsupported { reason } => {
       assert reason == "attempt already has a provider stream"
       return

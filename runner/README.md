@@ -62,6 +62,19 @@ For one deferred local tool, call `runner.hold(mut stream, request_id)` at EOF a
 - `adapter.blood` serializes the same definition fields and data as the capture. It passes one recorded local call through [Permission](permission/README.md) under the fixture's ask rule. A declined assertion goes through [Prepared.executeTool](request/README.md). Other profiles and feedback fail closed at this boundary. The outer caller owns request preparation via `runner.request.prepare(kind, input)`. The host owns the decision. The input supplies the interrupting fiber ID.
 - `failures.blood` consumes the retry callback result or delegates to the [retry policy](retry.md). Create one `runner.retry.make()` per logical step inside `runStep` (upstream `runner/llm.ts:308–316`). Reuse it only across attempts of that step. Pass it to `runner.attempt_with_policy(input, mut policy)` with a recorded `retryPolicy.random` and optional hook result and clock (`hook`, `now`). Live hooks and provider-specific error bodies outside the checked set remain unqualified.
 
+## Lint scope
+
+Run `blood lint` in this directory. The package entry is `runner.main`, the one-attempt JSONL executable. Lint exits 1 because 44 tested public functions are outside its production call graph. This is a real integration gap. The library exports remain available to separate hosts. No synthetic calls or lint exemptions are used.
+
+| Boundary | Exports outside the entry | Current consumers |
+| --- | ---: | --- |
+| Incremental step and provider | 13 | Provider drivers, held permission comparison and standalone diagnostic |
+| Outer | 15 | Session comparison, drain tests and integration callers |
+| Permission, request and files | 11 | Assertion, preparation and confined file drivers |
+| Retry and usage | 5 | Differential drivers and outer runner |
+
+The API advisories cover the positional arguments of `outer.admit` and `outer.interruptedWait`, and the move semantics of `retry.Policy`. Keep the existing calling signatures for now. The mutable policy carries counters across attempts of a single logical step. Avoid implicit copies that fork those counters.
+
 ## Qualification and rollback
 
 - [Provider](provider/README.md) qualifies deterministic TestLLM streams, with [pump](provider/pump.md) delivery before the next read. A live provider, transport, plugin effects, credentials and TLS remain external. [Error classification](errors/README.md) and [usage](usage.md) have their own differential checks.

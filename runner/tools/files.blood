@@ -24,13 +24,13 @@ fn loadFile(file: str) -> Option<str> needs { std.sys.Fs } fails { Unsupported, 
   .Some(move text)
 }
 
-fn linesOf(text: str) -> Vec<str> {
+priv fn linesOf(text: str) -> Vec<str> {
   let lines = text.split("\n")
   if !lines.is_empty() && lines[lines.len()-1].is_empty() { let _ = lines.pop() ?? "" }
   move lines
 }
 
-fn read(call: Call, input: std.json.Cursor) -> str
+priv fn read(call: Call, input: std.json.Cursor) -> str
     needs { Files, Permission } fails { Unsupported, std.json.Bad, std.sys.IoError } {
   if authorize(call, "read", "")? is .Some(error) { return error }
   let .Some(text) = Files.load(call.file)? else { return failure("File not found: ${call.path}") }
@@ -62,7 +62,7 @@ fn read(call: Call, input: std.json.Cursor) -> str
 }
 
 // One changed physical line and diff's four context lines on each side.
-fn preview(path: str, source: str, replaced: str) -> str fails { Unsupported } {
+priv fn preview(path: str, source: str, replaced: str) -> str fails { Unsupported } {
   let before = linesOf(source)
   let after = linesOf(replaced)
   check(before.len() == after.len() && source.ends_with("\n") == replaced.ends_with("\n"), "line endings")?
@@ -87,7 +87,7 @@ fn preview(path: str, source: str, replaced: str) -> str fails { Unsupported } {
   "{\"files\":[$diff]}"
 }
 
-fn trimEnd(text: str) -> str {
+priv fn trimEnd(text: str) -> str {
   let end = text.len()
   while end > 0 {
     let c = text.byte(end-1)
@@ -97,7 +97,7 @@ fn trimEnd(text: str) -> str {
   text[0..end].clone()
 }
 
-fn edit(call: Call, input: std.json.Cursor) -> str
+priv fn edit(call: Call, input: std.json.Cursor) -> str
     needs { Files, Permission } fails { Unsupported, std.json.Bad, std.sys.IoError } {
   let old = string(input, "oldString")?
   let replacement = string(input, "newString")?

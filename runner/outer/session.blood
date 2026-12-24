@@ -148,8 +148,8 @@ pub fn acceptSettled(mut s: Session, tape: Tape, move result: runner.Attempt, in
       projectContinuation(mut s, assistant, first, end)?
     }
     let next = advanceToStep(mut s.state, Pending.Empty, Option.Some(0), false)
-    if next is .Done(result) {
-      s.replay.exit = Exit.Done(result)
+    if next is .Done(disposition) {
+      s.replay.exit = Exit.Done(disposition)
       s.exit = "{\"_id\":\"Exit\",\"_tag\":\"Success\",\"value\":${s.admitted}}"
     } else {
       s.policy = runner.retry.make()
