@@ -8,15 +8,12 @@ struct Reply { requestID: str, reply: str }
 struct WithMessage { requestID: str, reply: str, message: str }
 
 @derive(std.Json)
-struct Request { id: str, sessionID: str, action: str, resources: Vec<str>, source: Source }
-
-@derive(std.Json)
 struct Replied { sessionID: str, requestID: str, reply: str }
 
 @derive(std.Json)
 struct AskResult { id: str, effect: str }
 
-struct Pending { input: Input, waiting: bool }
+struct Pending { input: Input, waiting: bool, saves: bool }
 
 /// The Exit of an assert resumed by reply or close.
 pub struct Settlement { id: str, exit: str }
@@ -55,17 +52,19 @@ fn publish(event: str, data: str) -> str {
   "{\"publish\":[{\"type\":\"permission.$event\",\"durability\":\"ephemeral\"},$data]}"
 }
 
-fn Service.create(mut service: Service, input: Input, waiting: bool) -> Option<str> {
+fn Service.create(mut service: Service, input: Input, waiting: bool, extra: str) -> Option<str> {
   if service.closed { return .Some(cancelled()) }
   if service.pending.contains(input.id) {
     return .Some(request_error("AlreadyExistsError", input.id, waiting))
   }
-  let request = Request {
-    id: input.id.clone(), sessionID: input.sessionID.clone(), action: input.action.clone(),
-    resources: input.resources.clone(), source: input.source.clone(),
-  }
-  service.pending.insert(input.id.clone(), Pending { input: input.clone(), waiting })
-  service.events.push(publish("asked", std.json.encode(request)))
+  let id = std.json.encode(input.id)
+  let session = std.json.encode(input.sessionID)
+  let action = std.json.encode(input.action)
+  let resources = std.json.encode(input.resources)
+  let source = std.json.encode(input.source)
+  let request = "{\"id\":$id,\"sessionID\":$session,\"action\":$action,\"resources\":$resources$extra,\"source\":$source}"
+  service.pending.insert(input.id.clone(), Pending { input: input.clone(), waiting, saves: !extra.is_empty() })
+  service.events.push(publish("asked", request))
   return .None
 }
 
@@ -75,7 +74,7 @@ pub fn Service.ask(mut service: Service, raw: str, rules: str) -> str fails { Un
   let policy = relevant(rules, input.action)?
   let effect = if service.closed { "deny" } else { evaluate_all(input, policy) }
   if effect == "ask" {
-    if service.create(input, false) is .Some(error) { return error }
+    if service.create(input, false, "") is .Some(error) { return error }
   }
   returned(std.json.encode(AskResult { id: input.id.clone(), effect }))
 }
@@ -92,13 +91,16 @@ pub fn Service.assert_permission(mut service: Service, raw: str, rules: str) -> 
   let policy = relevant(rules, input.action)?
   let effect = evaluate_all(input, policy)
   if effect == "allow" { return .Some(success()) }
-  if effect == "deny" {
-    let rules_json = std.json.encode(policy)
-    let action = std.json.encode(input.action)
-    let resources = std.json.encode(input.resources)
-    return .Some(failure("{\"_tag\":\"Permission.BlockedError\",\"rules\":$rules_json,\"permission\":$action,\"resources\":$resources}", false))
-  }
-  service.create(input, true)
+  if effect == "deny" { return .Some(blocked(input, policy, "")) }
+  service.create(input, true, "")
+}
+
+fn blocked(input: Input, policy: Vec<Rule>, reason: str) -> str {
+  let rules = std.json.encode(policy)
+  let action = std.json.encode(input.action)
+  let resources = std.json.encode(input.resources)
+  let extra = if reason.is_empty() { "" } else { ",\"reason\":${std.json.encode(reason)}" }
+  failure("{\"_tag\":\"Permission.BlockedError\",\"rules\":$rules,\"permission\":$action,\"resources\":$resources$extra}", false)
 }
 
 fn reply_of(raw: str) -> WithMessage fails { Unsupported } {
@@ -128,6 +130,7 @@ pub fn Service.reply(mut service: Service, raw: str) -> str fails { Unsupported 
   let .Some(existing) = service.pending.lookup(answer.requestID) else {
     return request_error("NotFoundError", answer.requestID, false)
   }
+  if existing.saves && answer.reply == "always" { fail Unsupported {} }
   let ids = Vec.new<str>()
   ids.push(answer.requestID.clone())
   if answer.reply == "reject" {

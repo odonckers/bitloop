@@ -1,0 +1,145 @@
+// OpenCode file-access.ts, file-write.ts and permission.ts. MIT, see ../LICENSE.opencode.
+namespace runner.permission
+
+/// Trusted caller state for a single case-sensitive local project.
+pub struct ToolPolicy {
+  root: str,
+  rules: str,
+  saved: str = "[]",
+  unattended: bool = false,
+}
+
+@derive(std.Json)
+struct SavedRule { action: str, resource: str }
+
+@derive(std.Json)
+struct FileCall {
+  action: str, resources: Vec<str>, save: Vec<str>,
+  sessionID: str, agent: str, source: Source,
+}
+
+@derive(std.Json)
+struct Diff { file: str, patch: str, status: str, additions: u64, deletions: u64 }
+
+@derive(std.Json)
+struct Preview { files: Vec<Diff> }
+
+@derive(std.Json)
+struct PreviewCall {
+  action: str, resources: Vec<str>, save: Vec<str>, metadata: Preview,
+  sessionID: str, agent: str, source: Source,
+}
+
+struct Evaluation { input: Input, rules: Vec<Rule>, effect: str, extra: str }
+
+fn basename(path: str) -> bool {
+  if path.is_empty() || path.starts_with(".") || path.len() > 128 { return false }
+  for i in 0..path.len() {
+    let c = path.byte(i)
+    if !(c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 ||
+        c == 46 || c == 45 || c == 95) { return false }
+  }
+  true
+}
+
+fn file_call(raw: str, mut extra: str) -> FileCall fails { Unsupported } {
+  let parsed = try compact<FileCall>(raw)
+  if parsed is .Ok(call) { return call }
+  let edit = compact<PreviewCall>(raw)?
+  if edit.action != "edit" || edit.resources.len() != 1 || edit.metadata.files.len() != 1 {
+    fail Unsupported {}
+  }
+  let diff = edit.metadata.files[0]
+  if diff.file != edit.resources[0] || diff.status != "modified" ||
+      diff.additions != 1 || diff.deletions != 1 || !diff.patch.starts_with("Index: ${diff.file}\n") {
+    fail Unsupported {}
+  }
+  extra.push(",\"metadata\":${std.json.encode(edit.metadata)}")
+  FileCall { action: edit.action, resources: edit.resources, save: edit.save,
+    sessionID: edit.sessionID, agent: edit.agent, source: edit.source }
+}
+
+fn evaluate_tool(id: str, raw: str, options: str, policy: ToolPolicy) -> Evaluation fails { Unsupported } {
+  let extra = r#","save":["*"]"#
+  let call = file_call(raw, mut extra)?
+  if (call.action != "read" && call.action != "edit") || call.resources.len() != 1 ||
+      call.save.len() != 1 || call.save[0] != "*" || call.agent != "build" ||
+      !call.sessionID.starts_with("ses_") || call.source.type != "tool" ||
+      !call.source.messageID.starts_with("msg_") || call.source.id.is_empty() {
+    fail Unsupported {}
+  }
+  let path = call.resources[0]
+  let root = policy.root
+  if !basename(path) || !root.starts_with("/") || root.ends_with("/") ||
+      root.contains(":") || root.contains("\\") || root.contains("\x00") ||
+      root.starts_with("//") || std.path.normalize(root) != root { fail Unsupported {} }
+  let alias = "$root/$path"
+  if options != "{\"aliases\":{${std.json.encode(path)}:[${std.json.encode(alias)}]}}" {
+    fail Unsupported {}
+  }
+  let rules = relevant(policy.rules, call.action)?
+  let effect = "ask"
+  for rule in rules {
+    if rule.resource == "*" || rule.resource == path || rule.resource == alias {
+      effect = rule.effect.clone()
+    }
+  }
+  // Saved approvals only settle ask. They cannot override a configured deny.
+  for saved in compact<Vec<SavedRule>>(policy.saved)? {
+    if (saved.action != "read" && saved.action != "edit") || saved.resource != "*" {
+      fail Unsupported {}
+    }
+    if effect == "ask" && saved.action == call.action { effect = "allow" }
+  }
+  let input = Input { id: id.clone(), sessionID: call.sessionID, action: call.action,
+    agent: call.agent, resources: call.resources, source: call.source }
+  Evaluation { input, rules, effect, extra }
+}
+
+/// Check the plugin's read hint without creating a prompt or recording a decision.
+pub fn tool_allows(input: str, options: str, policy: ToolPolicy) -> bool fails { Unsupported } {
+  evaluate_tool("", input, options, policy)?.effect == "allow"
+}
+
+/// Pass the unmodified tool callback plus a host-issued ID. None suspends the caller.
+pub fn Service.assert_tool(mut service: Service, id: str, input: str, options: str, policy: ToolPolicy)
+    -> Option<str> fails { Unsupported } {
+  if !id.starts_with("per_") || id.len() <= 4 { fail Unsupported {} }
+  let check = evaluate_tool(id, input, options, policy)?
+  if check.effect == "allow" { return .Some(success()) }
+  if check.effect == "deny" { return .Some(blocked(check.input, check.rules, "")) }
+  if policy.unattended {
+    let reason = "Permission ${check.input.action} needs approval, and nobody is present to give it"
+    return .Some(blocked(check.input, check.rules, reason))
+  }
+  service.create(check.input, true, check.extra)
+}
+
+/// Trusted host implementation of PermissionSaved.add. No local grants are stored.
+pub service Saved {
+  fn add(input: str) fails { Unsupported }
+}
+
+@derive(std.Json)
+struct AddInput { projectID: str, action: str, resources: Vec<str> }
+
+/// Settle one save-bearing always reply only after the host acknowledges persistence.
+pub fn Service.reply_saved(mut service: Service, raw: str, project_id: str) -> str
+    needs { Saved } fails { Unsupported } {
+  let answer = reply_of(raw)?
+  if answer.reply != "always" || project_id.is_empty() { fail Unsupported {} }
+  let .Some(item) = service.pending.lookup(answer.requestID) else {
+    return request_error("NotFoundError", answer.requestID, false)
+  }
+  // Other pending requests require fresh session policy and upstream reevaluation.
+  if !item.saves || service.pending.len() != 1 { fail Unsupported {} }
+  let data = Replied {
+    sessionID: item.input.sessionID.clone(), requestID: answer.requestID.clone(), reply: "always",
+  }
+  let add = AddInput { projectID: project_id.clone(), action: item.input.action.clone(), resources: ["*"] }
+  service.events.push(publish("replied", std.json.encode(data)))
+  Saved.add(std.json.encode(add))?
+  let _ = service.pending.shift_remove(answer.requestID)
+  service.settled.push(Settlement { id: answer.requestID.clone(), exit: success() })
+  success()
+}
