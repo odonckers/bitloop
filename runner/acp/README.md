@@ -72,3 +72,59 @@ The build excludes the captured decision value and tool result.
 - `session.blood` accepts the exact user block alone or after the exact pinned plain-session botd skill. The latter is transport context outside the TestLLM request. Other prefixes are unsupported. Only botd issues decisions and owns durable state.
 - `translate.blood` follows `packages/cli/src/acp/translate.ts`, `permission.ts` and `tool.ts`. The separate Bun oracle starts after inbox delivery and supplies the terminal observation at the attempt boundary. Direct tests compare raw update, permission and result payloads plus the full runner JSONL on stderr. botd prioritizes the empty rawOutput object over the ACP display text for a successful read.
 - Still unqualified are additional attempts, arbitrary prompts, other skills, real tools, live inference, continuation, concurrent calls, resume, durable recovery, cancellation outside approval and general ACP clients. The direct cancellation checks verify interruption and absence of success. They do not establish Bun cancellation parity. Pulse rendering and Rex input need separate qualification.
+
+## Qualification record
+
+The clean build passed 75 VM tests across the staged workspace. Native
+approval and rejection matched 2,979 and 3,046 runner bytes respectively.
+The corresponding Bun ACP payload files were 1,454 and 1,586 bytes including
+line endings. The tests also cover fragmented input, coalesced requests,
+unknown options, duplicate reply keys, mismatched IDs, an unrelated prefix
+and cancelled permission or session. Keep stderr separate from ACP stdout.
+Malformed decision frames terminate the worker without invoking the read.
+
+| Wire action during approval | Durable resolution | Turn outcome |
+| --- | --- | --- |
+| once | answered | completed |
+| reject | answered | interrupted |
+| interrupt | expired | interrupted |
+| worker killed by pidfd | expired | failed |
+
+Each case received turn_settled. A new command attempting a conflicting or
+expired answer was rejected. Repeating an identical answer can succeed with
+zero new events. botd keeps that idempotence decision.
+
+**Rust rollback.** The final stage of botd.py stops the ACP daemon, replaces
+the temporary profile with a passive harness = "botd" profile, then starts
+the pinned daemon on the same store. Wire describe_server showed the Rust
+botd-loop fallback registered and Heme absent. No provider turn was attempted.
+For an actual rollback restore the operator's prior botd profile and restart.
+Do not use the test's inactive provider address for inference.
+
+**Native Codex.** The pinned server skips this profile. The registration
+check confirmed its absence. No native Codex inference or parity result exists.
+
+**Later upstream change.** Run the separate pinned rehearsal after staging.
+
+```bash
+time bash "$LAB/runner/update/rehearse.sh"
+```
+
+The script pins its own baseline runner at 5a0bc47 and checks out
+anomalyco/opencode `bc98fa3fa68e8170820212a71ef5143066416459`
+in a disposable tree. It changes session/search.ts, tool/plugin/session-search.ts
+and test/session-search.test.ts under packages/core (62 additions, 40 deletions).
+Literal OR matching changed the search trace from 3,194 to 2,943 bytes.
+Blood matched both, the reference attempts and turns stayed unchanged,
+35 upstream tests passed and rollback restored the original bytes. The run
+took 119.6 seconds including setup, with 13 seconds for baseline and 18 each
+for candidate and rollback. This exercises a changed search result through
+the recorded tool boundary. Search implementation and candidate ACP behavior
+remain unqualified.
+
+**Estimate before expansion.** Budget one further integration cycle for a
+second attempt with real continuation, and a separate cycle for interruption
+and recovery during that continuation. Each needs its own Bun captures,
+native comparison and Wire loss test. Re-estimate live provider and filesystem
+work after those checks. The measured two-minute rehearsal covers only an
+offline dependency update.

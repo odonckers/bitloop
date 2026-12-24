@@ -3,6 +3,14 @@ namespace runner.acp
 struct Invalid {}
 enum Decision { Once, Reject, Cancel }
 
+fn unique_fields(value: std.json.Cursor) fails { std.json.Bad, Invalid } {
+  let fields = value
+  let keys = Set.new<str>()
+  while fields.next_field()? is .Some(field) {
+    if !keys.insert(field.key_str()?) { fail Invalid {} }
+  }
+}
+
 fn check_frame(line: str) fails { std.json.Bad, Invalid } {
   let frame = std.json.Cursor.new(line)
   frame.skip_value()?
@@ -17,7 +25,11 @@ fn decision(line: str, pending: str) -> Decision fails { std.json.Bad, Invalid }
   let frame = std.json.Cursor.new(line)
   if frame.field("id")?.as_str()? != pending || frame.opt_field("error")?.is_some() ||
       frame.opt_field("method")?.is_some() { fail Invalid {} }
-  let outcome = frame.field("result")?.field("outcome")?
+  unique_fields(frame)?
+  let result = frame.field("result")?
+  unique_fields(result)?
+  let outcome = result.field("outcome")?
+  unique_fields(outcome)?
   let kind = outcome.field("outcome")?.as_str()?
   if kind == "cancelled" { return .Cancel }
   if kind != "selected" { fail Invalid {} }

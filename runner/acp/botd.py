@@ -1,5 +1,6 @@
 """Linux integration test with disposable botd state and exact-thread Wire attachment."""
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -139,6 +140,23 @@ def exercise(root, env, address, action):
         print(action, resolution["kind"], outcome, "late answer rejected")
 
 
+@contextmanager
+def serve(root, env, address):
+    with (root / "daemon.log").open("wb") as log:
+        daemon = subprocess.Popen([botd, "serve"], env=env, cwd=root, stdout=log, stderr=log)
+        try:
+            for _ in range(200):
+                if address.is_socket():
+                    break
+                assert daemon.poll() is None, (root / "daemon.log").read_text()
+                time.sleep(0.05)
+            assert address.is_socket()
+            yield
+        finally:
+            daemon.terminate()
+            daemon.wait(timeout=15)
+
+
 with tempfile.TemporaryDirectory(dir=work) as tmp:
     root = Path(tmp)
     env = dict(PATH="/usr/bin:/bin", HOME=tmp, GIT_CONFIG_NOSYSTEM="1")
@@ -156,17 +174,22 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
         '[threads]\npermission_mode = "approval_required"\n[profiles.heme]\nharness = "acp"\nbinary = '
         + json.dumps(str(worker)) + "\n")
     address = root / "RUNTIME_DIR/botd/server.sock"
-    with (root / "daemon.log").open("wb") as log:
-        daemon = subprocess.Popen([botd, "serve"], env=env, cwd=root, stdout=log, stderr=log)
-        try:
-            for _ in range(200):
-                if address.is_socket():
-                    break
-                assert daemon.poll() is None, (root / "daemon.log").read_text()
-                time.sleep(0.05)
-            assert address.is_socket()
-            for case in ("once", "reject", "cancel", "loss"):
-                exercise(root, env, address, case)
-        finally:
-            daemon.terminate()
-            daemon.wait(timeout=15)
+    with serve(root, env, address):
+        for case in ("once", "reject", "cancel", "loss"):
+            exercise(root, env, address, case)
+
+    # Reopen the same disposable store with the released botd-loop harness.
+    # Registration probes are passive. Never start a provider turn here.
+    (config / "config.toml").write_text(
+        '[providers.offline]\napi = "openai"\nbase_url = "http://127.0.0.1:1/v1"\n'
+        '[profiles.fallback]\nharness = "botd"\nprovider = "offline"\n')
+    with serve(root, env, address):
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(10)
+            sock.connect(str(address))
+            send(sock, type="hello", protocol=1, client="heme-rollback")
+            assert receive(sock)["role"] == "operator"
+            send(sock, type="request", id=1, body=dict(method="describe_server"))
+            profiles = [p["profile"] for p in receive(sock)["body"]["profiles"]]
+            assert "fallback" in profiles and "heme" not in profiles and "codex" not in profiles, profiles
+            print("Rust fallback registered, ACP profile absent, native Codex unavailable")
