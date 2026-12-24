@@ -8,7 +8,8 @@ pub struct Session {
   replay: Replay = Replay {},
   exit: str = "",
   priv state: State,
-  priv policy: runner.retry.Policy,
+  policy: runner.retry.Policy,
+  priv first: u64 = 0,
   priv waiting: bool = false,
   priv usage: str = "{}"
 }
@@ -62,6 +63,7 @@ pub fn nextRequest(mut s: Session, context: str) -> str fails { std.json.Bad, st
       fields.push("\"${key}\":${jsonField(c, key)?}")
     }
   }
+  s.first = s.replay.events.len()
   s.waiting = true
   "{${std.text.join(fields, ",")}}"
 }
@@ -83,12 +85,33 @@ pub fn acceptAttempt(mut s: Session, tape: Tape, interruptor: Option<u64>)
   if !s.waiting || !s.exit.is_empty() { fail InvalidRecording { reason: "unexpected attempt" } }
   let input = std.json.Cursor.new(tape.input)
   if input.field("sessionID")?.as_str()? != s.id { fail InvalidRecording { reason: "session mismatch" } }
-  let first = s.replay.events.len()
-  let decision = record(mut s.replay, mut s.state, tape, mut s.policy)?
+  if s.replay.events.len() != s.first { fail InvalidRecording { reason: "cannot replay drained events" } }
+  let attempt = runner.attempt_with_policy(tape.input, mut s.policy)?
+  acceptSettled(mut s, tape, move attempt, interruptor)?
+}
+
+/// Append the publications already drained by the caller from the current stream.
+pub fn observe(mut s: Session, move events: Vec<runner.Publication>) fails { InvalidRecording } {
+  if !s.waiting { fail InvalidRecording { reason: "unexpected publications" } }
+  for event in move events { s.replay.events.push(move event) }
+}
+
+/// Consume the terminal result once. Tape.input only needs the original stream header.
+pub fn acceptSettled(mut s: Session, tape: Tape, move result: runner.Attempt, interruptor: Option<u64>)
+    fails { std.json.Bad, std.Malformed, InvalidRecording } {
+  if !s.waiting || !s.exit.is_empty() { fail InvalidRecording { reason: "unexpected settlement" } }
+  let input = std.json.Cursor.new(tape.input)
+  if input.field("sessionID")?.as_str()? != s.id { fail InvalidRecording { reason: "session mismatch" } }
+  let first = s.first
+  let decision = recordResult(mut s.replay, mut s.state, tape, move result)?
   s.waiting = false
   let end = s.replay.events.len()
+  let declined = false
   for i in first..end {
     let kind = s.replay.events[i].kind
+    if kind == "permission.replied" {
+      declined = std.json.Cursor.new(s.replay.events[i].data).field("reply")?.as_str()? == "reject"
+    }
     if kind == "session.step.ended" || kind == "session.step.failed" {
       let data = s.replay.events[i].data.clone()
       usageUpdate(mut s, std.json.Cursor.new(data))?
@@ -97,10 +120,14 @@ pub fn acceptAttempt(mut s: Session, tape: Tape, interruptor: Option<u64>)
   if decision is .Failed(cause) {
     let failure = cause.clone()
     if interruptor is .Some(id) {
-      if input.field("decision")?.field("reply")?.as_str()? != "reject" {
+      if !declined {
         fail InvalidRecording { reason: "unexpected coordinator interruption" }
       }
-      let owner = input.field("fiberId")?.as_u64()?
+      let reason = std.json.Cursor.new(cause).field("reasons")?.index(0)?
+      if reason.field("_tag")?.as_str()? != "Interrupt" {
+        fail InvalidRecording { reason: "expected declined interruption" }
+      }
+      let owner = reason.field("fiberId")?.as_u64()?
       let reasons = "{\"_tag\":\"Interrupt\",\"fiberId\":$owner},{\"_tag\":\"Interrupt\",\"fiberId\":$id}"
       failure = "{\"_id\":\"Cause\",\"reasons\":[$reasons]}"
     }
