@@ -1,0 +1,72 @@
+namespace runner.provider
+
+layer Probe: AI {
+  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 {
+    assert request == r#"{"messages":[]}"#
+    assert options is .Some(_)
+    assert context is .Some(_)
+    0
+  }
+  fn pull(mut handle: u64) -> Read {
+    handle = handle + 1
+    match handle {
+      1 => .Event(r#"{"type":"finish","reason":"stop"}"#)
+      2 => .Event(r#"{"type":"text-start","id":"late"}"#)
+      3 => .Eof
+      _ => .Interrupted(99)
+    }
+  }
+  fn close(handle: u64) { assert handle == 3 }
+}
+
+test "finish does not truncate the provider stream" {
+  provide { Probe } {
+    let prepared = Prepared { request: r#"{"messages":[]}"#, options: .Some("{}"), context: .Some(7) }
+    let result = drain(prepared)?
+    assert result.events == r#"[{"type":"finish","reason":"stop"},{"type":"text-start","id":"late"}]"#
+    assert result.exit is .Success
+  }
+}
+
+test "prepared request keeps original JSON and absent options" {
+  let p = prepared(r#"{"event":{},"request":{"messages":[],"x":1.00},"options":{"webSocket":{"session":"s"}}}"#, .Some(7))?
+  assert p.request == r#"{"messages":[],"x":1.00}"#
+  assert (p.options ?? "") == r#"{"webSocket":{"session":"s"}}"#
+  assert (p.context ?? 0) == 7
+  let empty = prepared(r#"{"request":{}}"#, .None)?
+  assert empty.options is .None
+  assert empty.context is .None
+}
+
+priv fn metadata() -> str {
+  r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{"id":"f","providerID":"test"},"cost":[]}"#
+}
+
+test "interrupt is not EOF or an AI failure" {
+  let policy = runner.retry.make()
+  let stream = Drained { events: "[]", exit: .Interrupt(42) }
+  let result = attempt(metadata(), stream, mut policy)?
+  assert result.failure == r#"{"_id":"Cause","reasons":[{"_tag":"Interrupt","fiberId":42}]}"#
+  assert result.outcome == ""
+}
+
+test "provider failure forwards the original error to the runner" {
+  let policy = runner.retry.make()
+  let error = r#"{"reason":{"message":"busy","_tag":"RateLimit"},"_tag":"AI.Error"}"#
+  let stream = Drained { events: "[]", exit: .Failure(error.clone()) }
+  let result = attempt(metadata(), stream, mut policy)?
+  assert result.failure == "{\"_id\":\"Cause\",\"reasons\":[{\"_tag\":\"Fail\",\"error\":$error}]}"
+}
+
+test "attempt rejects a second source of stream data" {
+  let policy = runner.retry.make()
+  let stream = Drained { events: "[]", exit: .Success }
+  let result = try { attempt(r#"{"events":[]}"#, stream, mut policy)? } catch {
+    runner.Unsupported { reason } => {
+      assert reason == "attempt already has a provider stream"
+      return
+    }
+    _ => ?
+  }
+  assert false
+}

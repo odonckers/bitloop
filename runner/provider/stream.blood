@@ -1,0 +1,109 @@
+namespace runner.provider
+
+/// Raw LLMRequest and optional StreamOptions, with a layer-owned context handle.
+pub struct Prepared {
+  request: str
+  options: Option<str> = .None
+  context: Option<u64> = .None
+}
+
+/// One pull returns a raw StreamEvent or a terminal result.
+pub enum Read { Event(str), Eof, Failed(str), Interrupted(u64) }
+/// Success, raw AIError, or the interrupting fiber ID.
+pub enum Exit { Success, Failure(str), Interrupt(u64) }
+/// Ordered raw JSON array and exactly one terminal exit.
+pub struct Drained { events: str, exit: Exit }
+
+/// One AI.Service.stream call. The layer owns the handle until close.
+pub service AI {
+  /// Use the supplied context for the stream or an empty context for None.
+  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 fails { runner.Unsupported }
+  /// Read once. A finish event is still an Event.
+  fn pull(mut handle: u64) -> Read fails { runner.Unsupported }
+  /// Release resources on any exit, including a local adapter failure.
+  fn close(handle: u64)
+}
+
+priv fn object(raw: str) -> std.json.Cursor fails { std.json.Bad, runner.Unsupported } {
+  let cursor = std.json.Cursor.new(raw)
+  cursor.skip_value()?
+  if !cursor.at_end() || !raw.starts_with("{") {
+    fail runner.Unsupported { reason: "expected one compact JSON object" }
+  }
+  std.json.Cursor.new(raw)
+}
+
+priv fn raw_object(value: std.json.Cursor) -> str fails { std.json.Bad, runner.Unsupported } {
+  let raw = std.text.from_utf8_slice(value.raw()?) ?? fail runner.Unsupported { reason: "invalid UTF-8" }
+  let _ = object(raw)?
+  raw
+}
+
+/// Pick request and optional options from runner.request.prepare without rebuilding the prompt.
+pub fn prepared(input: str, context: Option<u64>) -> Prepared fails { std.json.Bad, runner.Unsupported } {
+  let doc = object(input)?
+  let request = raw_object(doc.field("request")?)?
+  let options: Option<str> = if doc.opt_field("options")? is .Some(value) {
+    .Some(raw_object(value)?)
+  } else { .None }
+  Prepared { request, options, context }
+}
+
+/// Consume one AI stream through EOF, preserving even events after finish.
+pub fn drain(prepared: Prepared) -> Drained needs { AI } fails { runner.Unsupported, std.json.Bad } {
+  let handle = AI.stream(prepared.request, prepared.options, prepared.context)?
+  defer AI.close(handle)
+  let events = "["
+  let exit: Exit = .Success
+  loop {
+    let item = AI.pull(mut handle)?
+    match item {
+      .Event(raw) => {
+        let _ = object(raw)?.field("type")?.as_str()?
+        if events.len() > 1 { events.push(",") }
+        events.push(raw)
+      }
+      .Eof => break
+      .Failed(error) => {
+        if object(error)?.field("_tag")?.as_str()? != "AI.Error" {
+          fail runner.Unsupported { reason: "expected AI.Error" }
+        }
+        exit = .Failure(error.clone())
+        break
+      }
+      .Interrupted(id) => {
+        exit = .Interrupt(id)
+        break
+      }
+    }
+  }
+  events.push("]")
+  Drained { events, exit }
+}
+
+/// Attach a drained stream to runner attempt metadata and use the caller's policy.
+pub fn attempt(input: str, stream: Drained, mut policy: runner.retry.Policy) -> runner.Attempt fails { std.json.Bad, runner.Unsupported } {
+  let meta = object(input)?
+  if meta.opt_field("events")?.is_some() || meta.opt_field("streamFailure")?.is_some() || meta.opt_field("streamInterrupted")?.is_some() {
+    fail runner.Unsupported { reason: "attempt already has a provider stream" }
+  }
+  let base = input.trim()
+  let tape = base[..base.len() - 1].clone()
+  let fields = meta
+  if fields.next_field()?.is_some() { tape.push(",") }
+  tape.push("\"events\":${stream.events}")
+  match stream.exit {
+    .Success => ()
+    .Failure(error) => tape.push(",\"streamFailure\":$error")
+    .Interrupt(id) => {
+      tape.push(",\"streamInterrupted\":true")
+      if meta.opt_field("fiberId")? is .Some(fiber) {
+        if fiber.as_u64()? != id { fail runner.Unsupported { reason: "conflicting interrupt fiber" } }
+      } else {
+        tape.push(",\"fiberId\":$id")
+      }
+    }
+  }
+  tape.push("}")
+  runner.attempt_with_policy(tape, mut policy)?
+}
