@@ -6,9 +6,9 @@ botd-loop is botd's own agent loop as a library: a conversation, a model provide
 
 Keep the published Rust crates `botd-loop` and `botd-loop-tools` as the fallback. Preserve the Swift product `BotdLoop` and binary target `BotdLoopFFI`.
 
-The future Blood worker `heme` runs under botd's supervision. Use [odonckers/opencode](https://github.com/odonckers/opencode) as the compatibility reference. The [reference turn](https://github.com/odonckers/botd/issues/201), [port](https://github.com/odonckers/botd/issues/202), [provider helper](https://github.com/odonckers/botd/issues/203) and [supervision tests](https://github.com/odonckers/botd/issues/204) are separate work.
+The experimental Blood worker `heme` runs under botd's supervision. Use [odonckers/opencode](https://github.com/odonckers/opencode) as the compatibility reference. The [reference turn](https://github.com/odonckers/botd/issues/201), [port](https://github.com/odonckers/botd/issues/202), [provider helper](https://github.com/odonckers/botd/issues/203) and [supervision tests](https://github.com/odonckers/botd/issues/204) are separate work.
 
-When the Blood package lands, follow [botd#195](https://github.com/odonckers/botd/issues/195). Reuse botd's checksum-verified Blood installer and run `blood check` and `blood test --engine vm` in the package directory alongside the existing CI checks.
+For changes in `blood/`, follow [botd#195](https://github.com/odonckers/botd/issues/195). Reuse botd's checksum-verified Blood installer and run `blood check` and `blood test --engine vm` in the package directory alongside the existing CI checks.
 
 ## Rules
 

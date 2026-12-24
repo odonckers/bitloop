@@ -1,0 +1,25 @@
+namespace heme
+
+// Fixed relative names only. Never follow a link or truncate a prior result.
+priv fn matches_file(path: str, expected: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_at(fd, 0, expected.len() + 1, mut bytes)?
+    n == expected.len() && (bytes.to_str() ?? "") == expected
+}
+
+priv fn execute(tool: Tool) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    match tool {
+        .Read => matches_file("heme-input.txt", "ready\n")?
+        .Edit => {
+            let fd = std.sys.Fs.open("heme-proof.txt", .CreateNew)?
+            defer std.sys.Fs.close(move fd)?
+            std.sys.Fs.write_all(fd, "approved\n")?
+            true
+        }
+        .Test => matches_file("heme-proof.txt", "approved\n")?
+        .Count => true
+        .Done => false
+    }
+}

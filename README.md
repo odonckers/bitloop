@@ -4,7 +4,7 @@
 
 Today [botd](https://github.com/odonckers/botd) links the Rust loop. It sends a conversation to a model with your key, streams the reply and asks your program to run tools until the model answers.
 
-The [planned Blood package and executable](https://github.com/odonckers/botd/issues/193) will be called `heme`. botd will supervise the worker and own scheduling, grants and history. [odonckers/opencode](https://github.com/odonckers/opencode) is the compatibility reference for the port. Until the worker qualifies, the Rust loop remains the fallback.
+The experimental [Blood worker `heme`](./docs/worker.md) runs a synthetic turn over ACP stdio. botd owns scheduling, grants and history. The [OpenCode reference](./tests/opencode/README.md) checks tool events. Keep using the released Rust loop for real providers until the worker qualifies.
 
 | Crate | What it is |
 | --- | --- |

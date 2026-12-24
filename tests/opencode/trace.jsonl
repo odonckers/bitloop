@@ -1,0 +1,43 @@
+{"type":"session.step.started","data":{"sessionID":"ses_heme","agent":"build","model":{"id":"fixture","providerID":"synthetic"},"assistantMessageID":"msg_heme","started":0}}
+{"type":"session.step.first-token","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme"}}
+{"type":"session.tool.input.started","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-1","name":"read"}}
+{"type":"session.tool.input.ended","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-1","text":"{\"path\":\"heme-input.txt\"}"}}
+{"type":"session.tool.called","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-1","input":{"path":"heme-input.txt"},"executed":false}}
+{"type":"host.decision","id":"tool-1","request":"grant-1","allow":true}
+{"type":"session.tool.success","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-1","content":[{"type":"text","text":"read ok"}],"executed":false}}
+{"type":"session.tool.input.started","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-2","name":"edit"}}
+{"type":"session.tool.input.ended","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-2","text":"{\"path\":\"heme-proof.txt\",\"text\":\"approved\\n\"}"}}
+{"type":"session.tool.called","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-2","input":{"path":"heme-proof.txt","text":"approved\n"},"executed":false}}
+{"type":"host.decision","id":"tool-2","request":"grant-2","allow":true}
+{"type":"session.tool.success","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-2","content":[{"type":"text","text":"edit ok"}],"executed":false}}
+{"type":"session.tool.input.started","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-3","name":"test"}}
+{"type":"session.tool.input.ended","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-3","text":"{\"path\":\"heme-proof.txt\",\"equals\":\"approved\\n\"}"}}
+{"type":"session.tool.called","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-3","input":{"path":"heme-proof.txt","equals":"approved\n"},"executed":false}}
+{"type":"host.decision","id":"tool-3","request":"grant-3","allow":true}
+{"type":"session.tool.success","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-3","content":[{"type":"text","text":"test ok"}],"executed":false}}
+{"type":"provider.finish","finish":"tool-calls","usage":{"outputTokens":2,"nonCachedInputTokens":6}}
+{"type":"session.step.started","data":{"sessionID":"ses_heme","agent":"build","model":{"id":"fixture","providerID":"synthetic"},"assistantMessageID":"msg_answer","started":0}}
+{"type":"session.step.first-token","data":{"sessionID":"ses_heme","assistantMessageID":"msg_answer"}}
+{"type":"session.text.started","data":{"sessionID":"ses_heme","assistantMessageID":"msg_answer","ordinal":0}}
+{"type":"session.text.delta","data":{"sessionID":"ses_heme","assistantMessageID":"msg_answer","ordinal":0,"delta":"test ok"}}
+{"type":"session.text.ended","data":{"sessionID":"ses_heme","assistantMessageID":"msg_answer","ordinal":0,"text":"test ok"}}
+{"type":"provider.finish","finish":"stop","usage":{"outputTokens":1,"nonCachedInputTokens":2}}
+{"type":"session.step.started","data":{"sessionID":"ses_heme","agent":"build","model":{"id":"fixture","providerID":"synthetic"},"assistantMessageID":"msg_heme","started":0}}
+{"type":"session.step.first-token","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme"}}
+{"type":"session.tool.input.started","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-1","name":"read"}}
+{"type":"session.tool.input.ended","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-1","text":"{\"path\":\"heme-input.txt\"}"}}
+{"type":"session.tool.called","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-1","input":{"path":"heme-input.txt"},"executed":false}}
+{"type":"host.decision","id":"tool-1","request":"grant-1","allow":true}
+{"type":"session.tool.success","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-1","content":[{"type":"text","text":"read ok"}],"executed":false}}
+{"type":"session.tool.input.started","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-2","name":"edit"}}
+{"type":"session.tool.input.ended","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-2","text":"{\"path\":\"heme-proof.txt\",\"text\":\"approved\\n\"}"}}
+{"type":"session.tool.called","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-2","input":{"path":"heme-proof.txt","text":"approved\n"},"executed":false}}
+{"type":"host.decision","id":"tool-2","request":"grant-2","allow":false}
+{"type":"session.tool.failed","data":{"sessionID":"ses_heme","assistantMessageID":"msg_heme","id":"tool-2","error":{"type":"tool.execution","message":"Denied"},"executed":false}}
+{"type":"provider.finish","finish":"tool-calls","usage":{"outputTokens":2,"nonCachedInputTokens":6}}
+{"type":"session.step.started","data":{"sessionID":"ses_heme","agent":"build","model":{"id":"fixture","providerID":"synthetic"},"assistantMessageID":"msg_answer","started":0}}
+{"type":"session.step.first-token","data":{"sessionID":"ses_heme","assistantMessageID":"msg_answer"}}
+{"type":"session.text.started","data":{"sessionID":"ses_heme","assistantMessageID":"msg_answer","ordinal":0}}
+{"type":"session.text.delta","data":{"sessionID":"ses_heme","assistantMessageID":"msg_answer","ordinal":0,"delta":"Denied"}}
+{"type":"session.text.ended","data":{"sessionID":"ses_heme","assistantMessageID":"msg_answer","ordinal":0,"text":"Denied"}}
+{"type":"provider.finish","finish":"stop","usage":{"outputTokens":1,"nonCachedInputTokens":2}}

@@ -1,0 +1,43 @@
+namespace heme
+
+priv fn reply(id: str, body: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$body}\n"
+}
+
+priv fn error_frame(id: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}\n"
+}
+
+priv fn update(body: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"heme\",\"update\":$body}}\n"
+}
+
+priv fn message(text: str) -> str {
+    update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}}")
+}
+
+priv fn request(mut s: Session) -> str {
+    s.serial += 1
+    let n = s.serial
+    let label = std.json.encode(title(s.tool))
+    let action = kind(s.tool)
+    let input = arguments(s.tool)
+    let fields = "\"toolCallId\":\"tool-$n\",\"title\":$label,\"kind\":\"$action\",\"status\":\"pending\",\"rawInput\":$input"
+    let options = r#"[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"reject_once","name":"Reject once","kind":"reject_once"}]"#
+    let call = update("{\"sessionUpdate\":\"tool_call\",$fields}")
+    "$call{\"jsonrpc\":\"2.0\",\"id\":\"grant-$n\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"heme\",\"toolCall\":{$fields},\"options\":$options}}\n"
+}
+
+priv fn settle(s: Session, ok: bool, text: str) -> str {
+    let status = if ok { "completed" } else { "failed" }
+    let content = std.json.encode(text)
+    update("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"tool-${s.serial}\",\"status\":\"$status\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":$content}}]}")
+}
+
+priv fn finish(mut s: Session, reason: str, text: str) -> str {
+    let usage = r#"{"inputTokens":8,"outputTokens":3,"totalTokens":11}"#
+    let result = reply(s.prompt_id, "{\"stopReason\":\"$reason\",\"usage\":$usage}")
+    s.prompt_id = ""
+    s.tool = Tool.Done
+    "${message(text)}$result"
+}
