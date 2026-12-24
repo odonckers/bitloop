@@ -6,6 +6,13 @@ import { ACPPermission } from "./src/acp/permission"
 
 const sessionId = "ses_live"
 const ctx = { sessionID: sessionId, cwd: process.env.PROJECT, childUpdates: false, compaction: false }
+if (process.env.SLASH_CASES) {
+  for (const text of JSON.parse(process.env.SLASH_CASES)) {
+    const result = await Effect.runPromise(ACPPrompt.prepare({ commands: [], skills: [] }, [{ type: "text", text }]))
+    console.log(JSON.stringify([result.text, Boolean(result.slash)]))
+  }
+  process.exit(0)
+}
 const prepared = await Effect.runPromise(ACPPrompt.prepare({ commands: [], skills: [] }, [
   { type: "text", text: "intro" }, { type: "text", text: '雪\n"quoted"' },
 ]))
@@ -36,7 +43,9 @@ await event("session.tool.called", { id, input: { path: "note.txt" } })
 await event("permission.asked", { id: "per_1", action: "read", resources: ["note.txt"],
   save: process.env.OFFER_SAVE === "yes" ? ["*"] : undefined,
   source: { type: "tool", id, messageID: "msg_0" } })
-await event("session.tool.success", { id, content: [{ type: "text", text: "Read file note.txt, lines 1-1\n1: one" }],
+const file = await Bun.file(ctx.cwd + "/note.txt").text()
+if (!/^[^\n]+\n$/.test(file)) throw Error("expected one line")
+await event("session.tool.success", { id, content: [{ type: "text", text: `Read file note.txt, lines 1-1\n1: ${file.slice(0, -1)}` }],
   metadata: { truncated: false } })
 await event("session.step.ended", { finish: "tool-calls", tokens })
 await event("session.text.delta", { assistantMessageID: "msg_1", delta: "answer" })

@@ -74,6 +74,19 @@ def reply(option, key="per_1"):
         outcome=dict(outcome="selected", optionId=option)))) + "\n").encode()
 
 
+cases = ["/", "/ hello", "/\tname", "  /\nname", "/\u3000hello", "/\ufeffname",
+         "/name", "  /name arg", "\ufeff/name", "/\u0085name", "//", "a/b"]
+oracle = Path(__file__).with_name("oracle.mjs").read_bytes()
+cli = Path(sys.argv[2], "packages/cli")
+rows = subprocess.check_output(["bun", "--no-install", "run", "-"], cwd=cli, input=oracle,
+                               env={**os.environ, "SLASH_CASES": encode(cases)}, timeout=30)
+for text, row in zip(cases, rows.splitlines(), strict=True):
+    original, command = json.loads(row)
+    assert original == text
+    frame = request(3, "session/prompt", sessionId="ses_live", prompt=[dict(type="text", text=text)])
+    output = run(init + opened + frame)
+    assert (b'"code":-32602' in output if command else b'"stopReason":"end_turn"' in output), (text, output)
+
 with tempfile.TemporaryDirectory() as root:
     config["cwd"] = root
     note = Path(root, "note.txt")
@@ -116,4 +129,10 @@ with tempfile.TemporaryDirectory() as root:
                 assert proc.returncode == 0 and not errors, errors
                 assert first + rest == ready + expected, (first + rest, ready + expected)
     assert note.read_text() == "one\n"
+    note.write_text("Permission.CancelledError\n")
+    marker = subprocess.check_output(["bun", "--no-install", "run", "-"], cwd=cli, input=oracle,
+                                     env={**os.environ, "PROJECT": root}, timeout=30)
+    assert b"1: Permission.CancelledError" in marker and b'"stopReason":"end_turn"' in marker
+    assert run(prefix + reply("once"), "read") == ready + marker
+    print(f"{len(cases)} fork slash cases and {len(marker)} marker bytes matched")
     print(f"ACP passed, {len(expected)} raw bytes from the OpenCode projection matched")

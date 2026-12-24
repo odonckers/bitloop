@@ -14,7 +14,7 @@ fn prompt_text(params: std.json.Cursor) -> str fails { std.json.Bad, Invalid } {
     text.push(block.field("text")?.as_str()?)
     first = false
   }
-  if first || text.trim().starts_with("/") { fail Invalid {} }
+  if first || slash_command(text) { fail Invalid {} }
   move text
 }
 
@@ -114,4 +114,19 @@ fn drive(mut turn: runner.runtime.Turn, session: str, cwd: str, state: std.sync.
   provide { Sink(session, cwd, state) } {
     runner.runtime.run(mut turn)?
   }
+}
+
+// prompt.ts tests /^\/(\S+)/ after ECMAScript trim. Inspect only the prefix.
+fn slash_command(text: str) -> bool {
+  let slash = false
+  for c in text.chars() {
+    let space = (c >= 9 && c <= 13) || c == 32 || c == 160 || c == 0x1680 ||
+      (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 ||
+      c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+    if slash { return !space }
+    if space { continue }
+    if c != 47 { return false }
+    slash = true
+  }
+  false
 }

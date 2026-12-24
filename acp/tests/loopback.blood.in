@@ -23,7 +23,8 @@ layer TestHost(settings: str, cwd: str, mode: str, count: std.sync.Atomic<u64>):
     provide { Approval(request, cwd, "per_1") } {
       let policy = runner.permission.ToolPolicy { root: cwd.clone(), rules: "[]" }
       let exit = runner.tools.native.execute(policy, request) ?? fail runner.Unsupported { reason: "native read" }
-      if exit.contains("Permission.CancelledError") { return .Cancel(42) }
+      let cancelled = cancelled_exit(exit) ?? fail runner.Unsupported { reason: "invalid tool exit" }
+      if cancelled { return .Cancel(42) }
       .Snapshot { exit, owner: 42, interruptor: .None }
     }
   }
@@ -71,4 +72,14 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
   let status = connected(reader, count) ?? 1
   let _ = std.sync.Mutex.into_inner(move reader)
   status
+}
+
+fn cancelled_exit(exit: str) -> bool fails { std.json.Bad } {
+  let doc = std.json.Cursor.new(exit)
+  if doc.field("_tag")?.as_str()? != "Failure" { return false }
+  let reasons = doc.field("cause")?.field("reasons")?
+  let .Some(reason) = reasons.next_elem()? else { return false }
+  if reason.field("_tag")?.as_str()? != "Die" { return false }
+  let cancelled = reason.field("defect")?.field("_tag")?.as_str()? == "Permission.CancelledError"
+  cancelled && !reasons.next_elem()?.is_some()
 }
