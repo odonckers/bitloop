@@ -59,3 +59,8 @@ pub fn settle(mut turn: Turn, header: str, move result: runner.Attempt,
   runner.outer.acceptSettled(mut turn.session, tape, move result, interruptor)?
   deliver(mut turn)?
 }
+
+/// Start delivery from a newly admitted session, including the inbox events.
+pub fn open(move session: runner.outer.Session) -> Turn {
+  Turn { session: move session }
+}
