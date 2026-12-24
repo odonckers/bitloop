@@ -1,0 +1,43 @@
+namespace runner.permission
+
+// The test host supplies the exact add input recorded by PermissionSaved.
+layer CheckSave: Saved needs { std.sys.Env } {
+  fn add(input: str) fails { Unsupported } {
+    if input != std.os.args()[7] { fail Unsupported {} }
+  }
+}
+
+pub fn main() fails { Unsupported, std.sys.IoError, std.Malformed } {
+  provide { std.sys.Host, CheckSave } {
+    let args = std.os.args()
+    let policy = ToolPolicy { root: args[0].clone(), rules: args[5].clone(),
+      saved: args[6].clone(), unattended: args[3] == "unattended" }
+    let data = std.sys.Stdio.read_all_bytes(1048576)?.into_str()?
+    let fields = data.lines()
+    if fields.len() != 2 { fail Unsupported {} }
+    if args[2] == "allows" {
+      let result = tool_allows(fields[0], fields[1], policy)?
+      std.sys.Stdio.write_out(std.json.encode(result))?
+      return
+    }
+    let service = Service.new()
+    let outcome = service.assert_tool(args[1], fields[0], fields[1], policy)?
+    for event in service.events { std.sys.Stdio.write_out("$event\n")? }
+    service.events.clear()
+    if outcome is .Some(exit) {
+      std.sys.Stdio.write_out(exit)?
+      return
+    }
+    let reply = match args[3] {
+      "close" => service.close(),
+      "always" => service.reply_saved(args[4], "global")?,
+      "once" | "reject" => service.reply(args[4])?,
+      _ => { fail Unsupported {} },
+    }
+    if reply != success() || service.settled.len() != 1 || service.settled[0].id != args[1] {
+      fail Unsupported {}
+    }
+    for event in service.events { std.sys.Stdio.write_out("$event\n")? }
+    std.sys.Stdio.write_out(service.settled[0].exit)?
+  }
+}

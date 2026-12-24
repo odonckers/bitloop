@@ -1,4 +1,4 @@
-# Permission calls in the recorded runner
+# Runner permissions
 
 This port covers the local tool calls in the OpenCode reference turn. It preserves the distinction between a configured denial, which fails the tool, and a declined prompt, which can stop the step. The enclosing runner owns that mapping.
 
@@ -10,11 +10,65 @@ Both [the fork](https://github.com/odonckers/opencode/tree/1df3dca34ca83a4894fb6
 | --- | --- |
 | `policy.blood` | `packages/core/src/permission.ts` configured and evaluateInput, `packages/core/src/permission/policy.ts` relevant, matchLast, evaluate and evaluateAll, literal and full-star subset of `packages/core/src/util/wildcard.ts` |
 | `service.blood` | `packages/core/src/permission.ts` request, create, blocked, ask, assert, allows, reply and close, plus `packages/schema/src/permission.ts` events and types |
-| `oracle.mjs` | Runs the original Permission.node. Host fixtures and bus recording follow Heme `d362cc39e9054618e461de89175671d80e6c054f`, `compatibility/opencode/attempt.mjs` |
+| `oracle.mjs` | Runs the original Permission.node. Host fixtures and bus recording follow Heme `5b75f284d622fc70b12a3e6889317ff896b01575`, `compatibility/opencode/attempt.mjs` |
+| `file.blood` | `packages/core/src/file-access.ts` authorizeRead and aliases, `file-write.ts` authorize, `permission.ts` evaluateInput, request and reply, `permission/policy.ts` candidates and fallback, `permission/saved.ts` AddInput |
 
-## Calling from Blood
+## Direct read and edit
 
-Include `policy.blood` and `service.blood` in the runner package. Create one `runner.permission.Service.new()` per location. Serialize calls. The three JSON arguments below show the required field order for input, configured rules and reply respectively.
+Use the `runner.permission` namespace. The caller implements the two
+`runner.tools.Permission` operations and owns the suspension boundary.
+Create one `Service.new()` per location. Obtain a fresh trusted
+`ToolPolicy { root, rules, saved, unattended }` for each call.
+
+- `root` is the same canonical absolute POSIX root supplied to the file tool.
+  `rules` is the ordered compact JSON rules array below. Only literal patterns
+  and the full star are supported. The last rule matching either the basename
+  or its absolute alias wins.
+- `saved` defaults to `"[]"`. Pass only project-scoped action/resource
+  projections supplied by the trusted host, e.g. `[{"action":"read","resource":"*"}]`.
+  Only read and edit full-star saves are supported. They can settle ask,
+  never override deny. A save offer on the call is not a saved approval.
+- `unattended` defaults to false. True represents OpenCode's empty unattended
+  rules array. An unresolved ask becomes a BlockedError with the upstream reason.
+  Never take the policy, permission ID, project, root or replies from model input.
+
+Pass the exact compact AssertInput and AssertOptions from the plugin, in order.
+For a read under `/project` they look like this.
+
+```json
+{"action":"read","resources":["value.js"],"save":["*"],"sessionID":"ses_reference","agent":"build","source":{"type":"tool","messageID":"msg_0","id":"call_0"}}
+```
+
+```json
+{"aliases":{"value.js":["/project/value.js"]}}
+```
+
+Keep the file tool's single nonhidden ASCII basename, build agent, tool source
+and exact alias. Edit may include `metadata` after `save`, with one modified
+file preview (`file`, `patch`, `status`, `additions`, `deletions`) for the same
+target and one line replaced. The trusted plugin computes the patch. This port
+checks the shape and file identity and forwards it without applying it.
+
+| Call | Contract |
+| --- | --- |
+| `service.assert_tool(id, input, options, policy)` | Supply a host-issued `per_…` ID separately. Some contains the immediate Effect Exit. None means suspend until the matching settlement. Only the canonical void Success permits the operation. |
+| `tool_allows(input, options, policy)` | Boolean for the nonprompting read hint check. |
+| `service.reply(raw)` | Use for once and reject. Feedback, cancellation and batch rejection follow the recorded service below. |
+| `service.reply_saved(raw, project_id)` | Use for always on a single pending file request. Provide `Saved.add(input: str) fails { Unsupported }` to acknowledge the exact upstream AddInput, e.g. `{"projectID":"global","action":"read","resources":["*"]}`. |
+
+Forward events and settlements as described below. The replied event is
+queued before the save callback. The assertion succeeds only after the
+callback returns successfully. botd owns persistence and decisions. Refresh
+the saved projection from it for subsequent calls. On callback failure abort
+the operation and discard that service instance. Never retry a mutation on
+a permission error. Concurrent pending requests requiring reevaluation on
+always, managed statements, hooks, nonempty unattended rules, machine paths,
+and durable host delivery remain unqualified. Reject unsupported host profiles
+before calling. Propagate `Unsupported` without a fallback grant.
+
+## Recorded calls
+
+Include `policy.blood`, `service.blood` and `file.blood` in the runner package. Create one `runner.permission.Service.new()` per location. Serialize calls. The three JSON arguments below show the required field order for input, configured rules and reply respectively.
 
 ```json
 {"id":"per_read","sessionID":"ses_reference","agent":"build","action":"read","resources":["value.js"],"source":{"type":"tool","messageID":"msg_read","id":"call_read"}}
@@ -40,11 +94,11 @@ After each operation, forward new `service.events` strings in order to the host 
 
 The host must route prompts to botd and pass back its recorded decisions. This module has no durable grants, storage, transport or scheduler. Pending assertions must stay suspended until resolved. A configured deny yields Fail with BlockedError and relevant rules. A reject with nonempty feedback yields Fail with CorrectedError for the same session and message batch. Empty or absent feedback yields Die with DeclinedError. Shutdown yields Die with CancelledError. Duplicate prompts fail ask and defect assert.
 
-## Qualification boundary
+## Recorded profile boundary
 
 Use only for the recorded profile. A present build agent supplies the ordered rules array, with no session overrides, saved grants, managed statements, unattended mode or hook changes. The session exists. Paths are local and case sensitive with explicit empty aliases. A tool source, supplied permission ID and session ID are required. Actions are read, edit and bash. Resources exclude colons, backslashes and leading double slashes. Patterns are literals or a single full star. The last matching rule per resource wins. Unmatched resources ask. Deny takes precedence over ask, then allow. An empty resource list allows.
 
-All JSON calls fail with `runner.permission.Unsupported` on unsupported shapes or noncanonical bytes, including unknown fields, save, metadata, partial globs and invalid replies. Callers must check the host profile separately and preserve errors. Never convert unsupported input to approval or strip fields to fit this profile.
+The recorded API fails with `runner.permission.Unsupported` on unsupported shapes or noncanonical bytes, including unknown fields, save, metadata, partial globs and invalid replies. Callers must check the host profile separately and preserve errors. Never convert unsupported input to approval or strip fields to fit this profile.
 
 Before replacing the fallback, qualify each remaining boundary against upstream.
 
@@ -56,14 +110,38 @@ Rollback by omitting or reverting this slice. Existing Rust and Swift entry poin
 
 ## Reproduce on Linux
 
-Use Blood 0.0.22, Clang 19, Bun 1.4.4, Git, Bash and GNU coreutils. From the Heme checkout, with a fresh disposable sibling for the pinned oracle, run
+Use Blood 0.0.22, Clang 19, Bun 1.4.4, Git, Python 3, Bash and GNU coreutils.
+From Heme's root with a writable scratch parent, run
 
 ```sh
-git fetch origin d362cc39e9054618e461de89175671d80e6c054f
-git clone --no-checkout https://github.com/odonckers/opencode.git ../permission-oracle
-git -C ../permission-oracle checkout --detach 1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
-(cd ../permission-oracle && bun install --frozen-lockfile --ignore-scripts)
-bash runner/permission/verify.sh ../permission-oracle
+set -eu
+pin=1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
+git fetch origin 5b75f284d622fc70b12a3e6889317ff896b01575 \
+  bc9b852e4f0e2d9ab91dc7303ad7bb7feb65dee2 6fe28e50bf0a47cd96a0e498749f8b1da79f641b
+lab=$(mktemp -d "$PWD/../permission.XXXXXXXX")
+git init -q "$lab/source"
+git -C "$lab/source" fetch --depth=1 https://github.com/odonckers/opencode.git "$pin"
+git -C "$lab/source" checkout -q --detach "$pin"
+mkdir "$lab/home"
+(cd "$lab/source" && HOME="$lab/home" bun install --filter @opencode/core --frozen-lockfile --ignore-scripts)
+bash runner/permission/verify.sh "$lab/source"
+bash runner/permission/verify_files.sh "$lab/source"
 ```
 
-The script reruns the pinned Bun step and compares all six input and trace files with `cmp`. It then drives the original permission service and a temporary Blood package with identical operation inputs. It runs `blood check`, `blood test --engine vm` and `blood build`, executes the native driver and compares raw bytes. Expect five VM tests, 48 calls, 28 publishes and nine correlation lines, totaling 85 lines and 8,620 bytes. Only the permission portion runs in Blood. No provider connection is needed.
+Both scripts check the pin and MIT notice, run `blood check`,
+`blood test --engine vm` and native builds, and remove their temporary packages.
+The first compares six PR #8 tapes and the original service trace (48 calls,
+85 lines, 8,620 bytes). The second overlays only the prototype tools in
+a disposable PR #9 package. `runner/tools.blood` uses namespace `runner` and
+`runner/tools/` uses `runner.tools`. Both compile together.
+
+The second script instruments the pinned test host with `file_fixture.py`.
+It executes the fork's read/edit plugins and Permission.node with synthetic
+host inputs and records the bus. It compares the exact publish wrappers and
+terminal Exit or boolean before sending Blood's answer to the native tools.
+Expect 36 snapshot Exits, 30 permission calls, 52 permission publications,
+file byte checks and three real SessionStep attempts. Seven additional calls
+cover save, fallback, absolute deny and rule order for 40 callbacks in total.
+The save test compares AddInput and supplies a subsequent host projection.
+Each probe gets one callback. Live suspension, persistent storage and botd
+integration require separate qualification. No provider connection is needed.
