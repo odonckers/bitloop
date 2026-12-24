@@ -1,0 +1,15 @@
+namespace runner.acp
+
+test "only a matching selected once can resume the read" {
+  let yes = r#"{"jsonrpc":"2.0","id":"per_read","result":{"outcome":{"outcome":"selected","optionId":"once"}}}"#
+  assert (decision(yes, "per_read") ?? .Cancel) is .Once
+  let mismatch: Option<Decision> = try decision(yes, "per_other")
+  let unknown: Option<Decision> = try decision(yes.replace("once", "always"), "per_read")
+  assert mismatch.is_none() && unknown.is_none()
+  assert (decision(yes.replace("once", "reject"), "per_read") ?? .Once) is .Reject
+}
+
+test "a cancelled outcome interrupts the suspended turn" {
+  let line = r#"{"jsonrpc":"2.0","id":"per_read","result":{"outcome":{"outcome":"cancelled"}}}"#
+  assert (decision(line, "per_read") ?? .Once) is .Cancel
+}

@@ -1,0 +1,74 @@
+namespace runner.acp
+
+// Only the TestLLM request captured by oracle.py is available in this lab.
+layer Recording: runner.provider.AI {
+  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 fails { runner.Unsupported } {
+    if request != recorded_request() || options.is_some() || context.is_some() {
+      fail runner.Unsupported { reason: "outside recorded TestLLM request" }
+    }
+    0
+  }
+  fn pull(mut handle: u64) -> runner.provider.Read fails { runner.Unsupported } {
+    let events = recorded_events()
+    if handle == events.len() { return .Eof }
+    let event = events[handle].clone()
+    handle += 1
+    return .Event(move event)
+  }
+  fn close(handle: u64) {}
+}
+
+fn read_fixture() -> str fails { std.sys.IoError, std.Malformed } {
+  provide { std.sys.MemFs } {
+    std.sys.write_text("value.js", "export default 1\n")?
+    let text = quote(std.sys.Fs.read_text("value.js")?)
+    "{\"toolResult\":{\"content\":[{\"type\":\"text\",\"text\":$text}]}}"
+  }
+}
+
+fn forward(mut p: Projection, mut history: Vec<runner.Publication>, move rows: Vec<runner.Publication>)
+    needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, Invalid } {
+  for event in move rows {
+    project(mut p, event)?
+    history.push(move event)
+  }
+}
+
+fn run_step(mut reader: Reader, mut p: Projection, id: u64) needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, Invalid, std.json.Bad, runner.Unsupported } {
+  let header = fixture()
+  let stream = runner.begin(header)?
+  let policy = runner.retry.make()
+  let history = Vec.new<runner.Publication>()
+  let provider = provide { Recording } {
+    runner.provider.drain(runner.provider.Prepared { request: recorded_request() })?
+  }
+  if !(provider.exit is .Success) { fail Invalid {} }
+  let events = std.json.Cursor.new(provider.events)
+  while events.next_elem()? is .Some(event) {
+    runner.feed(mut stream, std.text.from_utf8_slice(event.raw()?)?)?
+    forward(mut p, mut history, runner.drain(mut stream))?
+  }
+  runner.hold(mut stream, request_id())?
+  forward(mut p, mut history, runner.drain(mut stream))?
+  if p.pending != request_id() { fail Invalid {} }
+
+  let answer = wait_for_reply(mut reader, p)?
+  let result = if answer is .Cancel {
+    let fiber = std.json.Cursor.new(header).field("fiberId")?.as_u64()?
+    runner.cancel(mut stream, fiber, mut policy)?
+  } else {
+    let key = quote(p.pending)
+    let option = if answer is .Once { "once" } else { "reject" }
+    let allowed = runner.reply(mut stream, "{\"requestID\":$key,\"reply\":\"$option\"}")?
+    if allowed != (answer is .Once) { fail Invalid {} }
+    let exit = if allowed { read_fixture()? } else { "{}" }
+    runner.finish(mut stream, exit, mut policy)?
+  }
+  forward(mut p, mut history, move result.events)?
+  let trace = runner.Attempt { events: move history, outcome: result.outcome.clone(), failure: result.failure.clone() }
+  std.sys.Stdio.write_err_bytes(runner.jsonl(trace))?
+  let reason = if trace.failure != "" { "cancelled" } else { "end_turn" }
+  let counts = p.usage
+  respond(id, "{\"stopReason\":\"$reason\"$counts,\"_meta\":{}}")?
+}

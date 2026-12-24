@@ -1,0 +1,89 @@
+namespace runner.acp
+
+struct Reader {
+  chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+  index: u64 = 0
+}
+
+fn Reader.next(mut reader: Reader) -> Option<str> needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, Invalid } {
+  let line = std.bytes.Bytes.new()
+  loop {
+    if reader.index == reader.chunk.len() {
+      reader.chunk.clear()
+      reader.index = 0
+      if std.sys.Stdio.read_in(mut reader.chunk)? == 0 {
+        if line.len() > 0 { fail Invalid {} }
+        return .None
+      }
+    }
+    let byte = reader.chunk.view_of()[reader.index]
+    reader.index += 1
+    if byte == 10 { return .Some(line.to_str()?) }
+    if line.len() >= 65536 { fail Invalid {} }
+    line.push_byte(byte)
+  }
+}
+
+fn wait_for_reply(mut reader: Reader, p: Projection) -> Decision needs { std.sys.Stdio }
+    fails { std.json.Bad, Invalid, std.sys.IoError, std.Malformed } {
+  let .Some(line) = reader.next()? else { fail Invalid {} }
+  check_frame(line)?
+  let frame = std.json.Cursor.new(line)
+  if frame.str_or("method", "")? == "session/cancel" {
+    if frame.field("params")?.field("sessionId")?.as_str()? != p.session { fail Invalid {} }
+    return .Cancel
+  }
+  decision(line, p.pending)?
+}
+
+fn matches_prompt(params: std.json.Cursor, prompt: str) -> bool fails { std.json.Bad } {
+  let blocks = params.field("prompt")?
+  let .Some(block) = blocks.next_elem()? else { return false }
+  if block.field("type")?.as_str()? != "text" { return false }
+  let text = block.field("text")?.as_str()?
+  let .Some(user) = blocks.next_elem()? else { return text == prompt }
+  // botd 7be73dd plain-session skill block. Never discard arbitrary leading text.
+  let skill: [u8; 32] = [247, 104, 148, 3, 155, 83, 30, 249, 65, 161, 186, 107, 21, 95, 53, 36, 207, 103, 188, 14, 60, 62, 168, 138, 5, 187, 241, 143, 28, 112, 63, 78]
+  let digest = std.crypto.sha256(text)
+  for i in 0..32 {
+    if digest[i] != skill[i] { return false }
+  }
+  user.field("type")?.as_str()? == "text" && user.field("text")?.as_str()? == prompt && blocks.next_elem()?.is_none()
+}
+
+enum Phase { Start, Initialized, Open, Done }
+
+/// Serve botd's ACP v1 profile probe or a single recorded TestLLM attempt.
+pub fn main() needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, Invalid, std.json.Bad, runner.Unsupported } {
+  let reader = Reader {}
+  let phase = Phase.Start
+  let session = std.json.Cursor.new(fixture()).field("sessionID")?.as_str()?
+  let cwd = ""
+  while reader.next()? is .Some(line) {
+    check_frame(line)?
+    let frame = std.json.Cursor.new(line)
+    let method = frame.str_or("method", "")?
+    if phase is .Done && (method == "session/cancel" || method == "") { continue }
+    let id = frame.field("id")?.as_u64()?
+    let params = frame.field("params")?
+    if method == "initialize" && phase is .Start && params.field("protocolVersion")?.as_u64()? == 1 {
+      respond(id, r#"{"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"heme-testllm","version":"0.1.0"}}"#)?
+      phase = .Initialized
+    } else if method == "session/new" && phase is .Initialized {
+      cwd = params.field("cwd")?.as_str()?
+      if !cwd.starts_with("/") { fail Invalid {} }
+      let sid = quote(session)
+      respond(id, "{\"sessionId\":$sid}")?
+      phase = .Open
+    } else if method == "session/prompt" && phase is .Open &&
+        params.field("sessionId")?.as_str()? == session && matches_prompt(params, fixture_prompt())? {
+      let projection = Projection { session: session.clone(), cwd: cwd.clone() }
+      run_step(mut reader, mut projection, id)?
+      phase = .Done
+    } else {
+      unsupported(id)?
+    }
+  }
+}

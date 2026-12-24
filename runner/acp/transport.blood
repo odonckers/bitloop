@@ -1,0 +1,48 @@
+namespace runner.acp
+
+struct Invalid {}
+enum Decision { Once, Reject, Cancel }
+
+fn check_frame(line: str) fails { std.json.Bad, Invalid } {
+  let frame = std.json.Cursor.new(line)
+  frame.skip_value()?
+  if !frame.at_end() || std.json.Cursor.new(line).field("jsonrpc")?.as_str()? != "2.0" {
+    fail Invalid {}
+  }
+}
+
+// Only the two options advertised by ACPPermission.ask for a request without save.
+fn decision(line: str, pending: str) -> Decision fails { std.json.Bad, Invalid } {
+  check_frame(line)?
+  let frame = std.json.Cursor.new(line)
+  if frame.field("id")?.as_str()? != pending || frame.opt_field("error")?.is_some() ||
+      frame.opt_field("method")?.is_some() { fail Invalid {} }
+  let outcome = frame.field("result")?.field("outcome")?
+  let kind = outcome.field("outcome")?.as_str()?
+  if kind == "cancelled" { return .Cancel }
+  if kind != "selected" { fail Invalid {} }
+  match outcome.field("optionId")?.as_str()? {
+    "once" => .Once
+    "reject" => .Reject
+    _ => { fail Invalid {} }
+  }
+}
+
+fn send(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  std.sys.Stdio.write_out("$line\n")?
+}
+
+fn respond(id: u64, result: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")?
+}
+
+fn unsupported(id: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"Unsupported TestLLM input\"}}")?
+}
+
+fn quote(text: str) -> str { std.json.encode(text) }
+
+fn update(session: str, data: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  let sid = quote(session)
+  send("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":$sid,\"update\":{$data}}}")?
+}

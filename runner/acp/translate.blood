@@ -1,0 +1,86 @@
+// OpenCode packages/cli/src/acp/{translate,permission,tool}.ts, MIT.
+// See ../LICENSE.opencode. Only the read fixture is qualified here.
+namespace runner.acp
+
+struct Projection {
+  session: str
+  cwd: str
+  call: str = ""
+  pending: str = ""
+  usage: str = ""
+}
+
+fn usage(tokens: std.json.Cursor) -> str fails { std.json.Bad } {
+  let input = tokens.field("input")?.as_u64()?
+  let output = tokens.field("output")?.as_u64()?
+  let thought = tokens.field("reasoning")?.as_u64()?
+  let cache = tokens.field("cache")?
+  let read = cache.field("read")?.as_u64()?
+  let write = cache.field("write")?.as_u64()?
+  let total = input + output + thought + read + write
+  let value = "{\"inputTokens\":$input,\"outputTokens\":$output,\"totalTokens\":$total"
+  if thought > 0 { value.push(",\"thoughtTokens\":$thought") }
+  if read > 0 { value.push(",\"cachedReadTokens\":$read") }
+  if write > 0 { value.push(",\"cachedWriteTokens\":$write") }
+  ",\"usage\":$value}"
+}
+
+fn permission(p: Projection, fields: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  let options = r#"[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]"#
+  let call = quote(p.call)
+  let tool = "{\"toolCallId\":$call,\"name\":\"read\",\"title\":\"value.js\",\"kind\":\"read\",\"status\":\"pending\",$fields}"
+  let session = quote(p.session)
+  let params = "{\"sessionId\":$session,\"toolCall\":$tool,\"options\":$options}"
+  let id = quote(p.pending)
+  send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/request_permission\",\"params\":$params}")?
+}
+
+fn project(mut p: Projection, event: runner.Publication) needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.json.Bad, Invalid } {
+  let data = std.json.Cursor.new(event.data)
+  if data.field("sessionID")?.as_str()? != p.session { fail Invalid {} }
+  let call = quote(p.call)
+  let cwd = p.cwd
+  let path = quote("$cwd/value.js")
+  let locations = "\"locations\":[{\"path\":$path}]"
+  let fields = "$locations,\"rawInput\":{\"filePath\":\"value.js\"}"
+  let prefix = "\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":$call"
+  match event.kind {
+    "session.text.delta" => {
+      let message = quote(data.field("assistantMessageID")?.as_str()?)
+      let text = quote(data.field("delta")?.as_str()?)
+      update(p.session, "\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":$message,\"content\":{\"type\":\"text\",\"text\":$text}")?
+    }
+    "session.tool.input.started" => {
+      if data.field("name")?.as_str()? != "read" || p.call != "" { fail Invalid {} }
+      p.call = data.field("id")?.as_str()?
+      let id = quote(p.call)
+      update(p.session, "\"sessionUpdate\":\"tool_call\",\"toolCallId\":$id,\"name\":\"read\",\"title\":\"read\",\"kind\":\"read\",\"status\":\"pending\",\"locations\":[],\"rawInput\":{}")?
+    }
+    "session.tool.called" => {
+      if data.field("id")?.as_str()? != p.call || data.field("input")?.field("filePath")?.as_str()? != "value.js" { fail Invalid {} }
+      update(p.session, "$prefix,\"status\":\"in_progress\",\"kind\":\"read\",\"title\":\"read\",$fields")?
+    }
+    "permission.asked" => {
+      if data.field("source")?.field("id")?.as_str()? != p.call || data.field("action")?.as_str()? != "read" || p.pending != "" { fail Invalid {} }
+      p.pending = data.field("id")?.as_str()?
+      permission(p, fields)?
+    }
+    "session.tool.success" => {
+      let items = data.field("content")?
+      let .Some(item) = items.next_elem()? else { fail Invalid {} }
+      let text = quote(item.field("text")?.as_str()?)
+      let content = "[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":$text}}]"
+      update(p.session, "$prefix,\"status\":\"completed\",$locations,\"content\":$content,\"rawOutput\":{}")?
+    }
+    "session.tool.failed" => {
+      let error = quote(data.field("error")?.field("message")?.as_str()?)
+      let content = "[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":$error}}]"
+      update(p.session, "$prefix,\"status\":\"failed\",\"kind\":\"read\",\"title\":\"read\",$fields,\"content\":$content,\"rawOutput\":{\"metadata\":{},\"error\":$error}")?
+    }
+    "session.step.ended" | "session.step.failed" => {
+      if data.opt_field("tokens")? is .Some(tokens) { p.usage = usage(tokens)? }
+    }
+    _ => {}
+  }
+}
