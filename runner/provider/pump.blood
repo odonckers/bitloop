@@ -11,21 +11,13 @@ pub fn pump(mut stream: runner.Stream, call: Prepared) -> Read needs { AI, Publi
   let handle = AI.stream(call.request, call.options, call.context)?
   defer AI.close(handle)
   loop {
-    let item = AI.pull(mut handle)?
+    let item = pull(mut stream, mut handle)?
     match item {
-      .Event(raw) => {
-        runner.feed(mut stream, raw)?
+      .Event(_) => {
         let batch = runner.drain(mut stream)
         for row in batch { Publications.publish(row)? }
       }
-      .Eof => return .Eof
-      .Failed(error) => {
-        if object(error)?.field("_tag")?.as_str()? != "AI.Error" {
-          fail runner.Unsupported { reason: "expected AI.Error" }
-        }
-        return .Failed(error.clone())
-      }
-      .Interrupted(id) => return .Interrupted(id)
+      _ => return move item
     }
   }
 }

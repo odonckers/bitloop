@@ -17,13 +17,15 @@ Import `runner.provider` in the runner package. A caller providing the `AI` serv
 
 ```blood
 let call = runner.provider.prepared(prepared_json, .None)?
-let stream = runner.provider.drain(call)?
-let result = runner.provider.attempt(metadata, stream, mut policy)?
+let stream = runner.provider.start(metadata, call)?
+let terminal = runner.provider.pump(mut stream, call)?
+let result = runner.provider.complete(mut stream, terminal, observed, mut policy)?
 ```
 
 - `prepared(input: str, context: Option<u64>) -> Prepared` extracts the original request and optional options object from compact JSON such as the output of `runner.request.prepare`. The request port is optional. Direct callers can construct `Prepared { request, options, context }`. Use validated unique-key JSON. The context is a layer-owned handle. None selects the empty context.
 - `AI.stream(request, options, context)` opens one stream and returns an opaque u64 handle. `AI.pull(mut handle)` yields `Read.Event(raw)`, `Read.Eof`, `Read.Failed(raw)` or `Read.Interrupted(fiberId)`. The layer must bind the context for all reads. `AI.close(handle)` releases it. The split into open, pull and close represents the Effect stream lifetime in Blood.
-- `drain` closes on every exit after open. It returns `Drained` with a raw JSON array string and one `Exit`. It never interprets finish reasons. A malformed event or adapter failure propagates as `std.json.Bad` or `runner.Unsupported`, separately from AIError.
+- `start` derives the metadata key from `request.model.api.metadataKey ?? request.model.provider`. It does not open the AI handle. [Pump](pump.md) owns the handle and delivers publications before another read. `complete` consumes a terminal Read and the snapshot poll result (`Option<bool>`). For a deferred tool use `runner.hold` after EOF instead. Keep one policy per logical `runStep`.
+- For buffered comparison, `drain` closes on every exit after open. It returns `Drained` with a raw JSON array string and one `Exit`. It never interprets finish reasons. A malformed event or adapter failure propagates as `std.json.Bad` or `runner.Unsupported`, separately from AIError.
 - `attempt(input: str, stream: Drained, mut policy: runner.retry.Policy) -> runner.Attempt` takes the [runner metadata](../README.md) without events, streamFailure or streamInterrupted. It adds events and, on failure, streamFailure or, on interruption, streamInterrupted and fiberId. A conflicting existing fiberId is rejected. It calls `runner.attempt_with_policy` once. The caller retains policy ownership across attempts. Permissions, tools, retry decisions and finish mapping stay in the runner.
 
 ## Executable comparison
@@ -46,21 +48,15 @@ mkdir "$lab/home"
 export HOME="$lab/home"
 (cd "$lab/source" && bun install --frozen-lockfile --ignore-scripts --filter @opencode/core)
 (cd runner && blood check && blood test --engine vm && blood test --engine native)
-mkdir "$lab/runner"
-cp runner/*.blood runner/provider/*.blood "$lab/runner/"
-cp runner/provider/main.blood.txt "$lab/runner/main.blood"
-(cd "$lab/runner" && blood check && blood build runner.provider.main -o ../provider)
-cd "$lab/source/packages/core"
-cp "$root/runner/provider/compare.mjs" provider-compare.mjs
-env -i PATH="$PATH" HOME="$HOME" TMPDIR="$HOME" timeout 45 bun --no-install provider-compare.mjs "$lab/provider" "$lab/compatibility/opencode"
+bash runner/provider/verify.sh "$lab/source" "$lab/compatibility/opencode"
 ```
 
 The test driver lives outside the production build. It uses a private pipe between the native test process and Bun. The native layer emits the forwarded request, options and context handle. A missing option or context uses JSON null on this pipe only. Bun checks bytes before passing the call into SessionStep with TestLLM. The stream tap writes each event on its own line. EOF means success. An AIError object or numeric fiber ID carries an exceptional exit. The interrupt case checks the executing Effect fiber ID against the observed stream cause. The driver compares raw event array, terminal bytes and complete runner JSONL, including final LF. The recorded stop must also match the PR #8 trace exactly. No network provider, database, shell tool or permission callback runs.
 
-At the base pin 26 tests passed on each Blood engine. All eight comparisons matched, covering recorded stop, post-finish text, failure before output, failure after partial output, failure after finish, empty EOF, partial EOF and interrupt.
+The native checks include eleven stream cases and eight pump cases with exact byte comparison. Both distinguish a pending start snapshot from a completed one on interruption.
 
 ## Qualification and rollback
 
-- The pinned attempt API buffers the complete stream before publication. For incremental delivery, connect each successful pull to runner feed and drain, then settle once on the exit. A blocked read needs cancellation support from the source and runner scope. The tested interrupt is an Effect interruption following two events.
+- The buffered API remains available. Incremental delivery requires a layer that can wake blocked reads, and a host that observes snapshot completion at interruption. The test pipe and separate cancellation descriptor exercise those boundaries on Linux.
 - Only JSON-serializable request and options data and a test context marker are qualified. Effect middleware functions, real service contexts, provider transport, mixed causes, defects and unsupported runner events or AIError variants remain unqualified.
 - No production provider layer or Rust dependency is introduced. Keep existing fallbacks until live transport, credentials, TLS, cancellation and full runner behavior qualify independently. Roll back by removing the caller wiring and reverting the provider commit.

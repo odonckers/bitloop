@@ -28,6 +28,7 @@ for (const [name, source, terminal] of [
   ["failed after finish", events, "failure"],
   ["blocked", partial, "cancel"],
   ["blocked before snapshot", [], "cancel"],
+  ["blocked after snapshot", [], "cancel"],
   ["blocked with pending delta", [...partial, StreamEvent.textDelta({ id: "t", text: "pending" })], "cancel"],
 ]) {
   const dir = mkdtempSync(process.env.TMPDIR + "/pump-")
@@ -36,6 +37,7 @@ for (const [name, source, terminal] of [
   const signal = openSync(path, "r+")
   unlinkSync(path)
   rmdirSync(dir)
+  let ready = false
   let child
   let reader
   let rows = ""
@@ -106,7 +108,12 @@ for (const [name, source, terminal] of [
         await Bun.sleep(1)
       }
     })
-    writeSync(signal, "x")
+    if (name === "blocked after snapshot") {
+      yield* Effect.yieldNow
+      assert.ok(ready)
+    }
+    if (name === "blocked before snapshot") assert.ok(!ready)
+    writeSync(signal, ready ? "1" : "0")
     yield* Fiber.interrupt(task)
     return yield* Fiber.await(task)
   })
@@ -116,7 +123,7 @@ for (const [name, source, terminal] of [
     const exit = await Effect.runPromise(run.pipe(
       Effect.provide(TestLLM.layer()),
       Effect.provideService(Bus.Service, bus),
-      Effect.provideService(Snapshot.Service, { capture: () => source.length === 0 ? Effect.never : Effect.void }),
+      Effect.provideService(Snapshot.Service, { capture: () => name === "blocked before snapshot" ? Effect.never : Effect.sync(() => { ready = true }) }),
       Effect.provideService(ToolOutput.Service, { truncate: x => Effect.succeed(x) }),
       Effect.provideService(Clock.Clock, clock),
     ))

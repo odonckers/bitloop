@@ -39,15 +39,37 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { runner.Unsupported, s
   provide { Oracle } {
     let args = std.os.args()
     let context: Option<u64> = if args[1] == "null" { .None } else { .Some(std.num.parse_u64(args[1]) ?? 0) }
-    let stream = drain(prepared(args[0], context)?)?
-    let terminal = match stream.exit {
-      .Success => ""
-      .Failure(raw) => raw.clone()
-      .Interrupt(id) => "$id"
-    }
-    std.sys.Stdio.write_out("${stream.events}\n$terminal\n")?
+    let call = prepared(args[0], context)?
+    let stream = start(args[2], call)?
+    let handle = AI.stream(call.request, call.options, call.context)?
+    defer AI.close(handle)
     let policy = runner.retry.make()
-    let result = attempt(args[2], stream, mut policy)?
-    std.sys.Stdio.write_out(runner.jsonl(result))?
+    let events = "["
+    let publications = Vec.new<runner.Publication>()
+    loop {
+      let read = pull(mut stream, mut handle)?
+      if read is .Event(raw) {
+        if events.len() > 1 { events.push(",") }
+        events.push(raw)
+        let batch = runner.drain(mut stream)
+        for item in move batch { publications.push(move item) }
+        continue
+      }
+      let terminal = match read {
+        .Failed(raw) => raw.clone()
+        .Interrupted(id) => "$id"
+        _ => ""
+      }
+      let observation: Option<bool> = if read is .Interrupted(_) {
+        let line = read_line() ?? fail runner.Unsupported { reason: "missing snapshot observation" }
+        .Some(std.json.Cursor.new(line).as_bool()?)
+      } else { .None }
+      std.sys.Stdio.write_out("$events]\n$terminal\n")?
+      let result = complete(mut stream, read, observation, mut policy)?
+      for item in move result.events { publications.push(move item) }
+      let all = runner.Attempt { events: move publications, outcome: result.outcome.clone(), failure: result.failure.clone() }
+      std.sys.Stdio.write_out(runner.jsonl(all))?
+      break
+    }
   }
 }

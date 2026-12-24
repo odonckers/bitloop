@@ -58,16 +58,17 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { runner.Unsupported, s
   provide { PumpOracle, Rows, std.os.Libc } {
     let args = std.os.args()
     assert args.len() == 4 && args[1] == "null"
-    let live = runner.begin(args[2])?
-    let exit = pump(mut live, prepared(args[0], .None)?)?
+    let call = prepared(args[0], .None)?
+    let live = start(args[2], call)?
+    let exit = pump(mut live, call)?
     let policy = runner.retry.make()
-    let fields = match exit {
-      .Eof => "{}"
-      .Failed(error) => "{\"streamFailure\":$error}"
-      .Interrupted(id) => "{\"streamInterrupted\":true,\"fiberId\":$id,\"snapshotReady\":false}"
-      .Event(_) => fail runner.Unsupported { reason: "nonterminal pump result" }
-    }
-    let result = runner.finish(mut live, fields, mut policy)?
+    let observed: Option<bool> = if exit is .Interrupted(_) {
+      let sample: [u8; 1] = [0]
+      let count = std.os.Libc.read(3, mut sample) ?? fail runner.Unsupported { reason: "snapshot poll" }
+      if count != 1 || (sample[0] != 48 && sample[0] != 49) { fail runner.Unsupported { reason: "missing snapshot state" } }
+      .Some(sample[0] == 49)
+    } else { .None }
+    let result = complete(mut live, exit, observed, mut policy)?
     std.sys.Stdio.write_out(runner.jsonl(result))?
   }
 }

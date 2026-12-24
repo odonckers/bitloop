@@ -1,0 +1,32 @@
+namespace runner.oracle
+
+priv fn replay_hold(input: str) -> runner.Attempt fails { std.json.Bad, runner.Unsupported } {
+    let tape = std.json.Cursor.new(input)
+    let setup = std.json.Value.parse_bytes(tape.index(0)?.raw()?)?.encode()
+    let stream = runner.begin(setup)?
+    let events = tape.index(1)?
+    while events.next_elem()? is .Some(event) {
+        let raw = std.json.Value.parse_bytes(event.raw()?)?.encode()
+        runner.feed(mut stream, raw)?
+    }
+    let id = tape.index(2)?.as_str()?
+    let fiber = tape.index(3)?.as_u64()?
+    runner.hold(mut stream, id)?
+    let policy = runner.retry.make()
+    let decision = tape.index(4)?.as_str()?
+    if decision == "" { return runner.cancel(mut stream, fiber, mut policy)? }
+    let request = std.json.encode(id)
+    let choice = std.json.encode(decision)
+    let accepted = runner.reply(mut stream, "{\"requestID\":$request,\"reply\":$choice}")?
+    if accepted {
+        let output = std.json.Value.parse_bytes(tape.index(5)?.raw()?)?.encode()
+        return runner.finish(mut stream, "{\"toolResult\":$output}", mut policy)?
+    }
+    runner.finish(mut stream, "{\"fiberId\":$fiber}", mut policy)?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, runner.Unsupported } {
+    let input = std.sys.Stdio.read_all_bytes(4194304)?.into_str()?
+    let result = replay_hold(input)?
+    std.sys.Stdio.write_out(runner.jsonl(result))?
+}

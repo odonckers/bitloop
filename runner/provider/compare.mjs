@@ -33,6 +33,9 @@ const cases = [
   ["failure after finish", TestLLM.failAfter(limited, ...TestLLM.text("done", "t")), options],
   ["empty EOF", []],
   ["partial EOF", prefix, {}],
+  ["native key", [{...prefix[0],native:{openai:{source:"real"} , fake:{source:"wrong"}}},prefix[1],{type:"finish",reason:"stop"}]],
+  ["interrupt before snapshot", Stream.fromEffect(Effect.interrupt)],
+  ["interrupt after snapshot", Stream.fromEffect(Effect.yieldNow.pipe(Effect.andThen(Effect.interrupt)))],
   ["interrupt", Stream.concat(Stream.fromIterable(prefix), Stream.fromEffect(Effect.interrupt))],
 ]
 
@@ -57,6 +60,8 @@ for (const [index, [name, response, opts]] of cases.entries()) {
     const context = rawContext === "null" ? undefined : Context.make(marker, JSON.parse(rawContext))
     const rows = []
     const events = []
+    let snapshotReady = false
+    let observed
     let streamExit
     let fiberId
     const bus = {
@@ -84,7 +89,7 @@ for (const [index, [name, response, opts]] of cases.entries()) {
             child.stdin.write(raw + "\n")
             child.stdin.flush()
           })),
-          Stream.onExit(exit => Effect.sync(() => { streamExit = exit })),
+          Stream.onExit(exit => Effect.sync(() => { streamExit = exit; observed = snapshotReady })),
         )
       }
       const step = yield* SessionStep.make.pipe(Effect.provideService(AI.Service, { ...ai, stream }))
@@ -103,7 +108,7 @@ for (const [index, [name, response, opts]] of cases.entries()) {
     const exit = await Effect.runPromiseExit(program.pipe(
       Effect.provide(TestLLM.layer()),
       Effect.provideService(Bus.Service, bus),
-      Effect.provideService(Snapshot.Service, { capture: () => Effect.void }),
+      Effect.provideService(Snapshot.Service, { capture: () => name === "interrupt before snapshot" ? Effect.never : Effect.sync(() => { snapshotReady = true }) }),
       Effect.provideService(ToolOutput.Service, { truncate: x => Effect.succeed(x) }),
       Effect.provideService(Clock.Clock, clock),
     ))
@@ -118,6 +123,7 @@ for (const [index, [name, response, opts]] of cases.entries()) {
       terminal = JSON.stringify(error)
     }
     if (terminal) child.stdin.write(terminal + "\n")
+    if (Exit.hasInterrupts(streamExit)) child.stdin.write(JSON.stringify(observed) + "\n")
     child.stdin.end()
     rows.push(JSON.stringify(Exit.isSuccess(exit) ? { outcome: exit.value } : { failure: exit.cause }))
     const trace = Buffer.from(rows.join("\n") + "\n")

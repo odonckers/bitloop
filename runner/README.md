@@ -1,4 +1,4 @@
-# OpenCode step replay
+# OpenCode runner preview
 
 This package ports a deterministic subset of [SessionStep.make().attempt](https://github.com/odonckers/opencode/blob/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac/packages/core/src/session/runner/step.ts) and [createStreamEventPublisher](https://github.com/odonckers/opencode/blob/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac/packages/core/src/session/runner/publish-stream-event.ts) to Blood. The fork and [upstream](https://github.com/anomalyco/opencode/commit/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac) share commit `1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac`. See the [MIT notice](LICENSE.opencode).
 
@@ -21,13 +21,19 @@ python3 compare.py "$lab/runner" "$lab/compatibility/opencode"
 
 The native binary reads one complete `input.json` on stdin and writes JSONL on stdout. The tests compare raw bytes, including the final newline. They check read, edit, test, stop, denial and the last-step tool guard. To inspect one case, run `"$lab/runner" < "$lab/compatibility/opencode/read/input.json"`.
 
-The comparator also checks the exact step publication spans in the four-request approved and single-request rejected session traces. It supplies the session fixture's IDs, model, clock and truncation metadata. It does not compare outer requests, history or session exits.
+[Whole-session verification](outer/README.md#whole-session-comparison) exercises the native request loop separately. It supplies independent initial settings and recorded external effects. Expected traces are read after the child exits. See the [incremental handoff](outer/incremental.md) for an externally delivered attempt.
+
+The step comparator also checks the exact step publication spans in the four-request approved and single-request rejected session traces. It supplies the session fixture's IDs, model, clock and truncation metadata. It does not compare outer requests, history or session exits.
 
 For independent differential testing use a clean disposable checkout of the pinned fork with Bun 1.4.4 and locked dependencies already installed. From this directory run
 
 ```sh
 R=$PWD
 (cd "$OPENCODE/packages/core" && RUNNER="$lab/runner" bun --no-install run - < "$R/oracles/step/compare.mjs")
+python3 -B oracles/step/held.py "$OPENCODE" "$lab/compatibility/opencode"
+bash provider/verify.sh "$OPENCODE" "$lab/compatibility/opencode"
+bash errors/verify.sh "$OPENCODE"
+(cd "$lab" && python3 -B "$R/outer/session_compare.py" "$OPENCODE")
 ```
 
 The oracle invokes SessionStep and SessionRunnerRetry with scripted streams and a fixed clock. It compares complete JSONL byte strings. Updates require confirming the fork and upstream revisions, reviewing source and notice changes, and recapturing and rerunning the differential cases before changing the pins.
@@ -51,4 +57,11 @@ For one deferred local tool, call `runner.hold(mut stream, request_id)` at EOF a
 - `adapter.blood` serializes the same definition fields and data as the capture. It passes one recorded local call through [Permission](permission/README.md) under the fixture's ask rule. A declined assertion goes through [Prepared.executeTool](request/README.md). Other profiles and feedback fail closed at this boundary. The outer caller owns request preparation via `runner.request.prepare(kind, input)`. The host owns the decision. The input supplies the interrupting fiber ID.
 - `failures.blood` consumes the retry callback result or delegates to the [retry policy](retry.md). Create one `runner.retry.make()` per logical step inside `runStep` (upstream `runner/llm.ts:308–316`). Reuse it only across attempts of that step. Pass it to `runner.attempt_with_policy(input, mut policy)` with a recorded `retryPolicy.random` and optional hook result and clock (`hook`, `now`). Full provider error classification and live policy hooks remain unqualified.
 
-This verifies recorded attempts only. Concurrent tools, timer races, arbitrary metadata, live permission enforcement, cancellation while writing, recovery after a crash and the outer session loop remain unqualified. Keep botd as the sole scheduler and durable decision authority. The released Rust and Swift paths remain unchanged. Roll back by omitting the experimental package.
+## Qualification and rollback
+
+- [Provider](provider/README.md) qualifies deterministic TestLLM streams, with [pump](provider/pump.md) delivery before the next read. A live provider, transport, plugin effects, credentials and TLS remain external. [Error classification](errors/README.md) and [usage](usage.md) have their own differential checks.
+- [Direct tools](tools/README.md) exercise actual confined files in a separate disposable test with upstream permission and request callbacks. The four-session test set consumes recorded tool outcomes. Native filesystem execution under a supervised full session, general path safety, richer permissions and arbitrary tool grants still need qualification.
+- [ACP](acp/README.md) is a separately staged one-read diagnostic on a pinned runner. Its end_turn boundary is specific to the diagnostic even when the attempt needs continuation. Full ACP turns, HTTP MCP, durable recovery and native Codex remain unqualified. The Rust daemon supplies trusted authority during the diagnostic.
+- [Update rehearsal](update/README.md) tests the pinned search change and restores the original source. It does not update the product pin.
+
+The standalone executable consumes one attempt. Concurrent tools, timer races, arbitrary metadata, live permission enforcement, cancellation while writing, recovery after a crash and a live outer session loop remain unqualified. Keep botd as the sole scheduler and durable decision authority. The released Rust and Swift paths remain unchanged. Roll back by omitting the experimental package.

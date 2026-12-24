@@ -12,7 +12,9 @@ The oracle uses TestLLM from `packages/ai/src/testing.ts` and executes SessionSt
 ## Calling contract
 
 ```blood
+let stream = runner.provider.start(header, call)?
 let read = runner.provider.pump(mut stream, call)?
+let result = runner.provider.complete(mut stream, read, observed, mut policy)?
 ```
 
 - Supply an open `runner.Stream` with no pending publications and a [Prepared](README.md) call. Bind the model metadata key in the header when using native event metadata. The caller creates the stream with `runner.begin` or a wrapper that prepares this header.
@@ -42,16 +44,7 @@ git -C "$lab/source" checkout -q FETCH_HEAD
 cmp runner/LICENSE.opencode "$lab/source/LICENSE"
 (cd "$lab/source" && bun install --frozen-lockfile --ignore-scripts --filter @opencode/core)
 (cd runner && blood check && blood test --engine vm && blood test --engine native)
-git archive HEAD runner | tar xf - -C "$lab"
-cd "$lab/runner"
-cp provider/pump_main.blood.txt provider/pump_main.blood
-sed -i 's/runner.main/runner.provider.main/' package.blood
-sed -i '/version:/a\    ffi: .Some { value: Ffi { symbols: ["poll"] } }' package.blood
-blood check
-blood build runner.provider.main -o "$lab/pump"
-cp provider/pump_compare.mjs "$lab/source/packages/core/"
-cd "$lab/source/packages/core"
-env -i PATH="$PATH" HOME="$HOME" TMPDIR="$HOME" timeout 40 bun --no-install pump_compare.mjs "$lab/pump" "$lab/compatibility/opencode"
+bash runner/provider/verify.sh "$lab/source" "$lab/compatibility/opencode"
 ```
 
 ## Evidence and limits
@@ -68,15 +61,14 @@ The test confirms the child is sleeping in poll, signals the FIFO with stdin
 still open and interrupts the upstream attempt fiber. The interrupting fiber ID
 is measured before the attempt. No fabricated StreamEvent represents cancellation.
 
-All seven cases matched in repeated runs. They cover the recorded stop, output
+All eight cases matched in repeated runs. They cover the recorded stop, output
 after finish, failure during output and after finish, and cancellation before a
-snapshot, after a leading delta and with a pending delta. The package passed 73
-VM and 73 native tests at the integration base with this module.
+snapshot, after a snapshot, after a leading delta and with a pending delta.
 
 The AI layer must wake a blocked pull and report interruption. The pump cannot
 preempt an arbitrary blocking layer. The test qualifies cancellation between
 complete events only. Partial transport frames, simultaneous readiness, real
 network connections, live timers, tool execution and publication recovery remain
-unqualified. Only the disposable test manifest enables poll. No Rust bridge or
+unqualified. Only the disposable test manifest enables poll and read. The signal carries the snapshot readiness observed at interruption. No Rust bridge or
 production transport is added. Roll back by reverting this module and its caller
 wiring. The buffered provider path and existing fallbacks remain available.
