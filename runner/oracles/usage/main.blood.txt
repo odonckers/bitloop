@@ -1,0 +1,13 @@
+namespace runner
+
+pub fn main() {
+  provide { std.sys.Host } {
+    let args = std.os.args()
+    let result = if args[0] == "record" {
+      runner.usage.record(args[1], args[2])
+    } else {
+      runner.usage.add(args[1], args[2])
+    }
+    let _ = std.sys.Stdio.write_out(result) ?? ()
+  }
+}

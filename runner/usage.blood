@@ -1,0 +1,165 @@
+namespace runner.usage
+
+// Port of OpenCode session/usage.ts. MIT notice and source pins in usage.md.
+@derive(Copy)
+struct Tokens {
+  input: f64,
+  output: f64,
+  reasoning: f64,
+  read: f64,
+  write: f64,
+}
+
+fn field(c: std.json.Cursor, key: str) -> std.json.Cursor {
+  c.field(key) ?? std.json.Cursor.new("null")
+}
+
+fn number(c: std.json.Cursor, key: str) -> f64 {
+  field(c, key).as_f64() ?? 0.0
+}
+
+fn safe(value: f64) -> f64 {
+  if std.f64.is_finite(value) && value > 0.0 { value } else { 0.0 }
+}
+
+fn tokens(u: std.json.Cursor) -> Tokens {
+  let reasoning = number(u, "reasoningTokens")
+  Tokens {
+    input: safe(number(u, "nonCachedInputTokens")),
+    output: safe(number(u, "outputTokens") - reasoning),
+    reasoning: safe(reasoning),
+    read: safe(number(u, "cacheReadInputTokens")),
+    write: safe(number(u, "cacheWriteInputTokens")),
+  }
+}
+
+fn prompt(t: Tokens) -> f64 {
+  t.input + t.read + t.write
+}
+
+fn context_sized(billed: Tokens, context: f64) -> Tokens {
+  let total = prompt(billed)
+  let result = billed
+  if context > total {
+    result.input = billed.input + (context - total)
+  } else if context < total {
+    let ratio = context / total
+    result.read = std.f64.round(billed.read * ratio)
+    result.write = std.num.min(context - result.read, std.f64.round(billed.write * ratio))
+    result.input = safe(context - result.read - result.write)
+  }
+  result
+}
+
+fn price(rate: std.json.Cursor, t: Tokens) -> f64 {
+  let cache = field(rate, "cache")
+  (t.input * number(rate, "input") +
+    (t.output + t.reasoning) * number(rate, "output") +
+    t.read * number(cache, "read") +
+    t.write * number(cache, "write")) / 1000000.0
+}
+
+fn calculate_cost(costs: str, billed: Tokens, context: f64) -> f64 {
+  let entries = std.json.Cursor.new(costs)
+  let selected = false
+  let tiered = false
+  let largest: f64 = 0.0
+  let cost: f64 = 0.0
+  loop {
+    let next = entries.next_elem() ?? .None
+    if next is .Some(rate) {
+      let tier = field(rate, "tier")
+      if (field(tier, "type").as_str() ?? "") == "context" {
+        let size = number(tier, "size")
+        if context > size && (!tiered || size > largest) {
+          largest = size
+          tiered = true
+          selected = true
+          cost = price(rate, billed)
+        }
+      } else if !selected {
+        selected = true
+        cost = price(rate, billed)
+      }
+    } else { break }
+  }
+  cost
+}
+
+// Use the shortest binary64 digits with ECMAScript's decimal/exponent boundaries.
+fn decimal(value: f64) -> str {
+  if value == 0.0 { return "0" }
+  if value < 0.0 { return "-${decimal(-value)}" }
+  let text = std.json.encode(value)
+  let e = text.find("e") ?? text.len()
+  let mantissa = text[0..e].clone()
+  if mantissa.ends_with(".0") { mantissa = mantissa[0..mantissa.len() - 2].clone() }
+  if e == text.len() { return mantissa }
+  let exponent = std.num.parse_i64(text[e + 1..text.len()]) ?? 0
+  if exponent < -6 { return "${mantissa}e${exponent}" }
+  if exponent >= 21 { return "${mantissa}e+${exponent}" }
+  let digits = mantissa.replace(".", "")
+  if exponent < 0 {
+    let result = "0."
+    let i: i64 = -1
+    while i > exponent {
+      result.push("0")
+      i = i - 1
+    }
+    result.push(digits)
+    return result
+  }
+  let at = exponent.to_u64() + 1
+  if at < digits.len() { return "${digits[0..at]}.${digits[at..digits.len()]}" }
+  while digits.len() < at { digits.push("0") }
+  digits
+}
+
+fn token_json(t: Tokens) -> str {
+  let cache = "{\"read\":${decimal(t.read)},\"write\":${decimal(t.write)}}"
+  "{\"input\":${decimal(t.input)},\"output\":${decimal(t.output)},\"reasoning\":${decimal(t.reasoning)},\"cache\":$cache}"
+}
+
+/// SessionUsage.record for a Usage object (null if absent) and a Model.cost array, all compact JSON.
+pub fn record(usage: str, costs: str) -> str {
+  let u = std.json.Cursor.new(usage)
+  let billed = tokens(u)
+  let context = safe(field(u, "contextTokens").as_f64() ?? prompt(billed))
+  let reported = field(u, "cost")
+  let cost = if (field(reported, "source").as_str() ?? "") == "provider" {
+    number(reported, "usd")
+  } else {
+    calculate_cost(costs, billed, context)
+  }
+  let sized = context_sized(billed, context)
+  "{\"tokens\":${token_json(sized)},\"cost\":${decimal(cost)}}"
+}
+
+fn recorded_tokens(c: std.json.Cursor) -> Tokens {
+  let t = field(c, "tokens")
+  let cache = field(t, "cache")
+  Tokens {
+    input: number(t, "input"),
+    output: number(t, "output"),
+    reasoning: number(t, "reasoning"),
+    read: number(cache, "read"),
+    write: number(cache, "write"),
+  }
+}
+
+/// SessionUsage.add for two compact Recorded JSON objects.
+pub fn add(a: str, b: str) -> str {
+  let left = std.json.Cursor.new(a)
+  let right = std.json.Cursor.new(b)
+  let cost = number(left, "cost") + number(right, "cost")
+  let x = recorded_tokens(left)
+  let y = recorded_tokens(right)
+  let sum = Tokens {
+    input: x.input + y.input,
+    output: x.output + y.output,
+    reasoning: x.reasoning + y.reasoning,
+    read: x.read + y.read,
+    write: x.write + y.write,
+  }
+  "{\"cost\":${decimal(cost)},\"tokens\":${token_json(sum)}}"
+}
