@@ -1,0 +1,163 @@
+namespace runner.outer
+
+/// Projection of user and assistant rows. Other includes user, tool and visible stop.
+@derive(Copy)
+pub enum Recent { Length, EmptyStop, Other }
+
+/// A recorded attempt cannot be consumed under the supplied contract.
+pub struct InvalidRecording { reason: str }
+
+/// One runStep match. Only Finished advances the outer position.
+pub enum Step {
+  Finished,
+  Failed(str),
+  StepFailed(str),
+  Synthetic(str),
+  Retry { attempt: u64, freshAssistant: bool },
+  Compacted,
+  TrimMedia,
+  RequireSignature,
+  RecoverFull
+}
+
+priv fn finish(mut state: State, continuing: bool) -> Step {
+  state.step += 1
+  state.recovery = allowanceForStep()
+  state.at = Position.BetweenTurns
+  if continuing { state.at = Position.Continue { step: state.step } }
+  state.entering = false
+  Step.Finished
+}
+
+priv fn exhausted(recent: [Recent], length: bool) -> bool {
+  if recent.len() < 3 { return false }
+  let i = recent.len() - 3
+  while i < recent.len() {
+    if length {
+      if !(recent[i] is .Length) { return false }
+    } else if !(recent[i] is .EmptyStop) { return false }
+    i += 1
+  }
+  true
+}
+
+/// Consume one recorded attempt terminal. Recent includes the current row, oldest first.
+pub fn runStep(mut state: State, outcome: str, failure: str, recent: [Recent]) -> Step fails { std.json.Bad, InvalidRecording } {
+  if outcome.is_empty() == failure.is_empty() {
+    fail InvalidRecording { reason: "expected exactly one terminal" }
+  }
+  if !failure.is_empty() { return Step.Failed(failure.clone()) }
+  let bytes = std.bytes.of_str(outcome)
+  let value = std.json.Cursor.new(bytes)
+  let tag = value.field("_tag")?.as_str()?
+  if (tag == "OutputLimit" || tag == "EmptyResponse") && recent.len() == 0 {
+    fail InvalidRecording { reason: "missing continuation history" }
+  }
+  if tag == "Completed" {
+    return finish(mut state, value.field("needsContinuation")?.as_bool()?)
+  }
+  if tag == "OutputLimit" {
+    if exhausted(recent, true) {
+      return Step.StepFailed(r#"{"type":"output-limit","message":"Response still truncated after two output token limit continuations"}"#)
+    }
+    if value.field("needsContinuation")?.as_bool()? { return finish(mut state, true) }
+    return Step.Synthetic("Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces.")
+  }
+  if tag == "EmptyResponse" {
+    if exhausted(recent, false) {
+      return Step.StepFailed(r#"{"type":"empty-response","message":"Response remained empty after two continuations"}"#)
+    }
+    return Step.Synthetic("Your previous response had no visible output. Continue and produce a visible response.")
+  }
+  if tag == "Retry" {
+    return Step.Retry {
+      attempt: value.field("decision")?.field("attempt")?.as_u64()?,
+      freshAssistant: value.bool_or("freshAssistant", false)?
+    }
+  }
+  if tag == "Compacted" {
+    if !state.recovery.overflow { fail InvalidRecording { reason: tag } }
+    state.recovery.overflow = false
+    return Step.Compacted
+  }
+  if tag == "TrimMedia" {
+    if state.recovery.media == 0 { fail InvalidRecording { reason: tag } }
+    state.recovery.media -= 1
+    return Step.TrimMedia
+  }
+  if tag == "RequireSignature" {
+    if !state.recovery.signature { fail InvalidRecording { reason: tag } }
+    state.recovery.signature = false
+    return Step.RequireSignature
+  }
+  if tag == "RecoverFull" {
+    if !state.recovery.continuation { fail InvalidRecording { reason: tag } }
+    state.recovery.continuation = false
+    return Step.RecoverFull
+  }
+  fail InvalidRecording { reason: tag }
+}
+
+/// Recovery gates supplied to SessionStep.attempt on the next iteration.
+@derive(Copy)
+pub struct Recovery { overflow: bool, media: u64, signature: bool, continuation: bool }
+
+priv fn allowanceForStep() -> Recovery {
+  Recovery { overflow: true, media: 4, signature: true, continuation: true }
+}
+
+/// Exact assistant text for the final request. Empty means append no message.
+pub fn lastStepPrompt(step: u64, limit: Option<u64>, endsTurnTool: str) -> str {
+  if limit is .Some(maximum) {
+    if step >= maximum {
+      if endsTurnTool.is_empty() {
+        return "This is your last step: tools won't run. Reply with what you did, what's left, and what to do next."
+      }
+      return "This is your last step: only $endsTurnTool will run. Call $endsTurnTool now with your result."
+    }
+  }
+  ""
+}
+
+// String.trim in ECMAScript includes BOM and excludes U+0085.
+priv fn blank(text: str) -> bool {
+  for c in text.chars() {
+    if c >= 9 && c <= 13 { continue }
+    if c >= 0x2000 && c <= 0x200a { continue }
+    if c == 32 || c == 160 || c == 0x1680 || c == 0x2028 || c == 0x2029 { continue }
+    if c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff { continue }
+    return false
+  }
+  true
+}
+
+priv fn hasVisibleAssistantOutput(message: std.json.Cursor) -> bool fails { std.json.Bad } {
+  let content = message.field("content")?
+  while content.next_elem()? is .Some(part) {
+    let kind = part.field("type")?.as_str()?
+    if kind == "tool" { return true }
+    if kind == "text" && !blank(part.field("text")?.as_str()?) { return true }
+  }
+  false
+}
+
+/// Project decoded chronological history for runStep. Use the source appropriate to the outcome.
+pub fn recentRows(rows: str) -> Vec<Recent> fails { std.json.Bad } {
+  let recent = Vec.new<Recent>()
+  let bytes = std.bytes.of_str(rows)
+  let messages = std.json.Cursor.new(bytes)
+  while messages.next_elem()? is .Some(message) {
+    let kind = message.field("type")?.as_str()?
+    if kind == "user" { recent.push(Recent.Other) }
+    if kind != "assistant" { continue }
+    let finish = message.str_or("finish", "")?
+    if finish == "length" {
+      recent.push(Recent.Length)
+    } else if finish == "stop" && !hasVisibleAssistantOutput(message)? {
+      recent.push(Recent.EmptyStop)
+    } else {
+      recent.push(Recent.Other)
+    }
+  }
+  recent
+}

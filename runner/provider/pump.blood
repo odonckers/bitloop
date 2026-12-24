@@ -1,0 +1,23 @@
+namespace runner.provider
+
+/// Receives each upstream publication synchronously before the next pull.
+pub service Publications {
+  /// Deliver one row or stop consuming on a host failure.
+  fn publish(row: runner.Publication) fails { runner.Unsupported }
+}
+
+/// Deliver the provider events into an open runner stream.
+pub fn pump(mut stream: runner.Stream, call: Prepared) -> Read needs { AI, Publications } fails { runner.Unsupported, std.json.Bad } {
+  let handle = AI.stream(call.request, call.options, call.context)?
+  defer AI.close(handle)
+  loop {
+    let item = pull(mut stream, mut handle)?
+    match item {
+      .Event(_) => {
+        let batch = runner.drain(mut stream)
+        for row in batch { Publications.publish(row)? }
+      }
+      _ => return move item
+    }
+  }
+}

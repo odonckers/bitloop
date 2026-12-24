@@ -1,0 +1,35 @@
+namespace probe
+
+fn invoke(mut service: runner.permission.Service, fields: Vec<str>) -> Option<str> fails { runner.permission.Unsupported } {
+  if fields.len() != 3 { fail runner.permission.Unsupported {} }
+  match fields[0] {
+    "ask" => .Some(service.ask(fields[1], fields[2])?),
+    "allows" => .Some(runner.permission.allows(fields[1], fields[2])?),
+    "assert" => service.assert_permission(fields[1], fields[2])?,
+    "close" => .Some(service.close()),
+    "reply" => .Some(service.reply(fields[1])?),
+    _ => { fail runner.permission.Unsupported {} },
+  }
+}
+
+fn emit(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  std.sys.Stdio.write_out("$line\n")?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, runner.permission.Unsupported } {
+  let service = runner.permission.Service.new()
+  let buffer = std.bytes.Bytes.new()
+  while std.sys.Stdio.read_in(mut buffer)? > 0 {}
+  let script = buffer.to_str()?
+  for line in script.lines() {
+    let exit = invoke(mut service, line.split("\t"))?
+    for event in service.events { emit(event)? }
+    service.events.clear()
+    if exit is .Some(value) { emit(value)? }
+    for item in service.settled {
+      emit(item.id)?
+      emit(item.exit)?
+    }
+    service.settled.clear()
+  }
+}

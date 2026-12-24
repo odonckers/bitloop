@@ -1,0 +1,73 @@
+namespace runner
+
+test "stop without visible output is empty" {
+    let result = attempt(r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{"id":"f","providerID":"test"},"cost":[],"events":[{"type":"finish","reason":"stop"}]}"#)?
+    assert result.outcome == r#"{"_tag":"EmptyResponse"}"#
+    assert result.events.len() == 3
+    assert result.events[1].kind == "session.step.streamed"
+}
+
+test "last step cannot launch a local tool" {
+    let result = attempt(r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{"id":"f","providerID":"test"},"cost":[],"lastStep":true,"events":[{"type":"tool-call","name":"read","id":"r","input":{}},{"type":"finish","reason":"tool-calls"}]}"#)?
+    assert result.outcome == r#"{"needsContinuation":false,"_tag":"Completed"}"#
+    assert result.events[6].kind == "session.tool.failed"
+    assert result.events[6].data.contains("Tools are disabled on the last step.")
+}
+
+test "retry callback shares one policy across attempts" {
+    let state = runner.retry.make()
+    let input = r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{"id":"f","providerID":"test"},"cost":[],"events":[],"streamFailure":{"_tag":"AI.Error","reason":{"_tag":"RateLimit","message":"busy"}},"retryPolicy":{"random":0.5}}"#
+    let first = attempt_with_policy(input, mut state)?
+    let second = attempt_with_policy(input, mut state)?
+    assert first.events.len() == 1 && first.events[0].kind == "session.step.started"
+    assert first.outcome == r#"{"error":{"type":"provider.rate-limit","message":"busy"},"decision":{"retry":true,"attempt":2,"delay":2000},"_tag":"Retry"}"#
+    assert second.outcome.contains(r#""attempt":3,"delay":4000"#)
+}
+
+test "overflow recovery takes precedence over retry and publishes nothing" {
+    let result = attempt(r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{"id":"f","providerID":"test"},"cost":[],"events":[],"streamFailure":{"_tag":"AI.Error","reason":{"_tag":"ContextOverflow","message":"full"}},"recoverOverflow":true,"retryPolicy":{}}"#)?
+    assert result.events.is_empty()
+    assert result.outcome == r#"{"_tag":"Compacted"}"#
+}
+
+test "unsupported permission profiles cannot resume a recorded tool" {
+    let tape = r#"{"sessionID":"ses_record","assistantMessageID":"msg_record","agent":"build","clock":0,"model":{},"cost":[],"events":[{"type":"tool-call","id":"call_local","name":"edit","input":{"filePath":"C:/x"}},{"type":"finish","reason":"tool-calls"}],"decision":{"id":"per_edit","reply":"once"},"toolResult":{"content":[{"type":"text","text":"ok"}]}}"#
+    let accepted = attempt(tape) ?? return
+    assert accepted.events.is_empty()
+}
+
+test "normal transport timeout uses the upstream retry proposal" {
+    let result = attempt(r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{},"cost":[],"events":[],"streamFailure":{"_tag":"AI.Error","reason":{"_tag":"Timeout","message":"x"}},"retryPolicy":{"random":0.375}}"#)?
+    assert result.outcome == r#"{"error":{"type":"provider.transport","message":"x"},"decision":{"retry":true,"attempt":2,"delay":1900},"_tag":"Retry"}"#
+}
+
+test "interruption observes snapshot completion before starting the assistant" {
+    let tape = r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{},"cost":[],"events":[],"streamInterrupted":true,"fiberId":8,"snapshotReady":false}"#
+    let pending = attempt(tape)?
+    let ready = attempt(tape.replace("false", "true"))?
+    assert pending.events.is_empty()
+    assert ready.events.len() == 2
+    assert pending.failure == ready.failure
+}
+
+test "ECMAScript whitespace and native fragment merge" {
+    let result = attempt(r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{"providerID":"test"},"metadataKey":"test","cost":[],"events":[{"type":"text-start","id":"t","native":{"test":{"a":1,"b":2}}},{"type":"text-delta","id":"t","text":"\u00a0","native":{"test":{"a":3}}},{"type":"finish","reason":"stop"}]}"#)?
+    assert result.outcome == r#"{"_tag":"EmptyResponse"}"#
+    assert result.events[4].data.ends_with(r#""native":{"a":3,"b":2}}"#)
+}
+
+test "provider failure following a filtered finish bypasses retry" {
+    let result = attempt(r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{},"cost":[],"events":[{"type":"finish","reason":"content-filter"}],"streamFailure":{"_tag":"AI.Error","reason":{"_tag":"RateLimit","message":"slow"}},"retryPolicy":{"random":0.5}}"#)?
+    assert result.events[result.events.len()-1].kind == "session.step.failed"
+    assert result.failure.contains("RateLimit") && result.outcome.is_empty()
+}
+
+test "a malformed tool already settled cannot later publish success" {
+    let result = attempt(r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{},"cost":[],"events":[{"type":"tool-input-error","id":"t","name":"read","raw":"{"},{"type":"tool-call","id":"t","name":"read","input":{}},{"type":"finish","reason":"tool-calls"}],"toolResult":{"content":[{"type":"text","text":"ok"}]}}"#)?
+    let failed: u64 = 0
+    for event in result.events {
+        if event.kind == "session.tool.failed" { failed += 1 }
+        assert event.kind != "session.tool.success"
+    }
+    assert failed == 1
+}

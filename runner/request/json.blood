@@ -1,0 +1,48 @@
+namespace runner.request
+
+@derive(Show)
+pub struct Unsupported { part: str }
+
+fn require(ok: bool, part: str) fails { Unsupported } {
+  if !ok { fail Unsupported { part: part.clone() } }
+}
+
+fn raw(value: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
+  std.text.from_utf8_slice(value.raw()?) ?? fail Unsupported { part: "UTF-8" }
+}
+
+fn document(input: str) -> std.json.Cursor fails { std.json.Bad, Unsupported } {
+  let cursor = std.json.Cursor.new(input)
+  require(cursor.raw()?.len() == input.len(), "single compact JSON value")?
+  cursor
+}
+
+fn fields(value: std.json.Cursor, allowed: Vec<str>) fails { std.json.Bad, Unsupported } {
+  let obj = value
+  let seen = Set.new<str>()
+  while true {
+    let .Some(member) = obj.next_field()? else { break }
+    let key = std.text.from_utf8_slice(member.key_raw) ?? fail Unsupported { part: "key" }
+    require(allowed.contains(key), key)?
+    require(seen.insert(move key), "duplicate field")?
+  }
+}
+
+fn string(value: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+  value.field(key)?.as_str()?
+}
+
+priv fn quote(value: str) -> str {
+  std.json.encode(value)
+}
+
+fn textParts(parts: std.json.Cursor, system: bool) fails { std.json.Bad, Unsupported } {
+  let items = parts
+  while true {
+    let .Some(part) = items.next_elem()? else { break }
+    if system { fields(part, ["type", "text", "metadata"])? }
+    else { fields(part, ["type", "text"])? }
+    require(string(part, "type")? == "text", "text part")?
+    let _ = string(part, "text")?
+  }
+}

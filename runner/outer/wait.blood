@@ -1,0 +1,24 @@
+namespace runner.outer
+
+/// The two Clock.currentTimeMillis readings surrounding the publication.
+@derive(Copy)
+pub struct WaitClock { scheduled: u64, afterPublish: u64 }
+
+/// Publish the retry event into the recording, then compute the remaining sleep in ms.
+pub fn wait(
+  mut events: Vec<runner.Publication>, input: str, outcome: str, clock: WaitClock
+) -> u64 fails { std.json.Bad, std.Malformed, InvalidRecording } {
+  let tape = std.json.Cursor.new(input)
+  let result = std.json.Cursor.new(outcome)
+  if result.field("_tag")?.as_str()? != "Retry" {
+    fail InvalidRecording { reason: "wait requires Retry" }
+  }
+  let session = tape.field("sessionID")?.as_str()?
+  let assistant = tape.field("assistantMessageID")?.as_str()?
+  let error = std.text.from_utf8_slice(result.field("error")?.raw()?)?
+  let decision = std.text.from_utf8_slice(result.field("decision")?.raw()?)?
+  let callback = "${prefix(session, assistant)},\"error\":$error}"
+  let scheduled = runner.retry.wait(callback, decision, clock.scheduled)?
+  events.push(runner.Publication { kind: scheduled.kind.clone(), data: scheduled.payload.clone() })
+  runner.retry.remaining(scheduled, clock.afterPublish)
+}

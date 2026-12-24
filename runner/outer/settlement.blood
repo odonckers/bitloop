@@ -1,0 +1,66 @@
+namespace runner.outer
+
+priv fn prefix(sessionID: str, assistantMessageID: str) -> str {
+  "{\"sessionID\":${std.json.encode(sessionID)},\"assistantMessageID\":${std.json.encode(assistantMessageID)}"
+}
+
+priv fn settleAssistant(base: str) -> runner.Publication {
+  runner.Publication {
+    kind: "session.step.failed",
+    data: "$base,\"error\":{\"type\":\"aborted\",\"message\":\"Step interrupted\"}}"
+  }
+}
+
+priv fn interruptedTool(base: str, tool: std.json.Cursor, state: std.json.Cursor, running: bool) -> runner.Publication fails { std.json.Bad, std.Malformed } {
+  let name = tool.field("name")?.as_str()?
+  let detail = "Tool execution interrupted: $name"
+  let extra = ""
+  if running {
+    if state.opt_field("metadata")? is .Some(meta) {
+      let fields = meta
+      if fields.next_field()? is .Some(_) {
+        extra = ",\"metadata\":${std.text.from_utf8_slice(meta.raw()?)?}"
+      }
+      if name == "subagent" {
+        if meta.opt_field("sessionID")? is .Some(id) {
+          if id.kind()? is .Str {
+            let child = id.as_str()?
+            if !child.is_empty() { detail.push(" (sessionID: $child)") }
+          }
+        }
+      }
+    }
+  }
+  let call = std.json.encode(tool.field("id")?.as_str()?)
+  let executed = std.json.encode(tool.bool_or("executed", false)?)
+  let data = "$base,\"id\":$call,\"error\":{\"type\":\"aborted\",\"message\":${std.json.encode(detail)}}$extra,\"executed\":$executed}"
+  runner.Publication { kind: "session.tool.failed", data }
+}
+
+/// Replay SessionHistory.incompleteAssistants output in ascending sequence order.
+pub fn settleStaleToolCalls(sessionID: str, rows: str) -> Vec<runner.Publication> fails { std.json.Bad, std.Malformed } {
+  let events = Vec.new<runner.Publication>()
+  let bytes = std.bytes.of_str(rows)
+  let messages = std.json.Cursor.new(bytes)
+  while messages.next_elem()? is .Some(message) {
+    if message.field("type")?.as_str()? != "assistant" { continue }
+    let base = prefix(sessionID, message.field("id")?.as_str()?)
+    let content = message.field("content")?
+    while content.next_elem()? is .Some(tool) {
+      if tool.field("type")?.as_str()? != "tool" { continue }
+      let state = tool.field("state")?
+      let status = state.field("status")?.as_str()?
+      if status == "streaming" || status == "running" {
+        events.push(interruptedTool(base, tool, state, status == "running")?)
+      }
+    }
+    events.push(settleAssistant(base))
+  }
+  events
+}
+
+/// Step failure published by retry.wait's interruption handler, if any.
+pub fn interruptedWait(sessionID: str, assistantMessageID: str, freshAssistant: bool, shutdown: bool) -> Option<runner.Publication> {
+  if freshAssistant || shutdown { return Option.None }
+  Option.Some(settleAssistant(prefix(sessionID, assistantMessageID)))
+}

@@ -1,0 +1,40 @@
+namespace runner.tools
+
+// Verification only. Each callback blocks until the pinned Permission service settles.
+fn exchange(op: str, input: str, options: str) -> str needs { std.sys.Stdio } fails { Unsupported } {
+  try {
+    std.sys.Stdio.write_out("$op\n$input\n$options\n")?
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 65536 {
+      if std.sys.Stdio.read_in(mut bytes)? == 0 { fail Unsupported { reason: "no settlement" } }
+      if bytes.view_of()[bytes.len()-1] == 10 { break }
+    }
+    let line = bytes.to_str()?
+    check(line.ends_with("\n") && line.len() <= 65536, "settlement framing")?
+    line[0..line.len()-1].clone()
+  } catch {
+    std.sys.IoError { .. } => fail Unsupported { reason: "stdio" }
+    std.Malformed { .. } => fail Unsupported { reason: "encoding" }
+    _ => ?
+  }
+}
+
+layer Reference: Permission needs { std.sys.Stdio } {
+  fn assert_permission(input: str, options: str) -> str fails { Unsupported } {
+    exchange("assert", input, options)?
+  }
+  fn allows(input: str, options: str) -> bool fails { Unsupported } {
+    let result = exchange("allows", input, options)?
+    check(result == "true" || result == "false", "allows")?
+    result == "true"
+  }
+}
+
+pub fn main()
+    fails { Unsupported, std.sys.IoError, std.json.Bad } {
+  provide { std.sys.Host, Reference, Local } {
+    let args = std.os.args()
+    let result = execute(args[0], args[1])?
+    std.sys.Stdio.write_out(result)?
+  }
+}

@@ -1,0 +1,207 @@
+namespace runner.outer
+
+/// OpenCode SessionRunner.Position. Continue carries the next step allowance.
+@derive(Copy)
+pub enum Position { Fresh { forced: bool }, Continue { step: u64 }, BetweenTurns }
+
+/// Result of a local drain. Handoffs preserve the exact resume position.
+@derive(Copy)
+pub enum DrainResult { Complete, Moved { at: Position }, Reloaded { at: Position } }
+
+/// Inbox promotion scope.
+@derive(Copy)
+pub enum Promotable { Input, Steer }
+
+/// SessionInbox.boundary scope, including controls without queued prompts.
+@derive(Copy)
+pub enum Reach { Input, Control, Steer }
+
+/// packages/core/src/session/runner/index.ts, reach.
+pub fn reach(at: Position, entering: bool, promotable: Promotable) -> Reach {
+  if at is .Continue {
+    if entering { return Reach.Control }
+    return Reach.Steer
+  }
+  if promotable is .Steer { return Reach.Control }
+  Reach.Input
+}
+
+/// Recorded location closure or inbox result. Control effects are already settled.
+@derive(Copy)
+pub enum Pending {
+  Closed, Empty, Parked, Move { steer: bool }, Compaction { steer: bool }, Promote { steer: bool }
+}
+
+/// Transient local state between boundaries of a single drain.
+@derive(Copy)
+pub struct State {
+  at: Position,
+  promotable: Promotable,
+  step: u64,
+  entering: bool,
+  hooked: bool,
+  recovery: Recovery,
+}
+
+/// Active drains require stale settlement before their first boundary.
+@derive(Copy)
+pub enum Start { Active(State), Done(DrainResult) }
+
+priv fn begin(at: Position, promotable: Promotable) -> State {
+  let allowance: u64 = 1
+  if at is .Continue { step } { allowance = step }
+  State { at, promotable, step: allowance, entering: true, hooked: false, recovery: allowanceForStep() }
+}
+
+/// Apply the unforced Fresh preflight only. The next boundary is a separate observation.
+pub fn startDrain(at: Position, promotable: Promotable, preflight: Pending) -> Start {
+  if at is .Fresh { forced } {
+    if !forced && (preflight is .Empty || preflight is .Parked) {
+      return Start.Done(DrainResult.Complete)
+    }
+  }
+  Start.Active(begin(at, promotable))
+}
+
+/// Again rechecks the boundary. Ready reports recordStep.first and promote scope.
+@derive(Copy)
+pub enum Advance {
+  Again,
+  Ready { first: bool, scope: Promotable, step: u64 },
+  Done(DrainResult)
+}
+
+priv fn steered(pending: Pending) -> bool {
+  match pending {
+    Pending.Move { steer } => steer,
+    Pending.Compaction { steer } => steer,
+    Pending.Promote { steer } => steer,
+    _ => false,
+  }
+}
+
+/// Replay one advanceToStep iteration. None means promotion yielded to a control.
+pub fn advanceToStep(mut state: State, pending: Pending, promoted: Option<u64>, inputAfterIdle: bool) -> Advance {
+  let at = state.at
+  if pending is .Closed { return Advance.Done(DrainResult.Reloaded { at }) }
+  let steer = steered(pending)
+  let continuing = at is .Continue
+  if !continuing && !steer {
+    state.entering = true
+    state.step = 1
+  }
+  if pending is .Move || pending is .Compaction {
+    if at is .Fresh { state.at = Position.Fresh { forced: false } }
+    if pending is .Move { return Advance.Done(DrainResult.Moved { at: state.at }) }
+    return Advance.Again
+  }
+  let between = at is .BetweenTurns
+  let idle = between
+  if at is .Fresh { forced } { idle = !forced }
+  if idle && !(pending is .Promote) {
+    if between && !(pending is .Parked) && inputAfterIdle { return Advance.Again }
+    return Advance.Done(DrainResult.Complete)
+  }
+  let first = !state.hooked && (at is .Fresh || (between && !steer))
+  state.hooked = true
+  let scope = Promotable.Steer
+  if state.entering && !continuing { scope = state.promotable }
+  if promoted is .Some(count) {
+    if count > 0 { state.step = 1 }
+    state.hooked = false
+    return Advance.Ready { first, scope, step: state.step }
+  }
+  Advance.Again
+}
+
+/// Recorded effects for one iteration of advanceToStep.
+@derive(Copy)
+pub struct Boundary { pending: Pending, promoted: Option<u64>, inputAfterIdle: bool }
+
+/// Exact attempt input, matching history projection and clock readings on Retry.
+pub struct Tape {
+  input: str,
+  recent: Vec<Recent> = [],
+  clock: Option<WaitClock> = .None
+}
+
+/// The recorded sleep follows the first eventCount publications.
+@derive(Copy)
+pub struct Sleep { eventCount: u64, milliseconds: u64 }
+
+/// A failed replay ends with Step.Failed or Step.StepFailed in the trace.
+@derive(Copy)
+pub enum Exit { Done(DrainResult), Failed }
+
+/// Ordered runStep decisions and local drain termination.
+pub struct Replay {
+  exit: Exit = Exit.Done(DrainResult.Complete),
+  decisions: Vec<Step> = [],
+  events: Vec<runner.Publication> = [],
+  sleeps: Vec<Sleep> = []
+}
+
+priv fn record(mut replay: Replay, mut state: State, tape: Tape, mut policy: runner.retry.Policy)
+    -> Step fails { std.json.Bad, std.Malformed, runner.Unsupported, InvalidRecording } {
+  let attempt = runner.attempt_with_policy(tape.input, mut policy)?
+  recordResult(mut replay, mut state, tape, move attempt)?
+}
+
+priv fn recordResult(mut replay: Replay, mut state: State, tape: Tape, move attempt: runner.Attempt)
+    -> Step fails { std.json.Bad, std.Malformed, InvalidRecording } {
+  let decision = runStep(mut state, attempt.outcome, attempt.failure, tape.recent)?
+  for event in move attempt.events { replay.events.push(move event) }
+  if decision is .Retry {
+    let .Some(clock) = tape.clock else { fail InvalidRecording { reason: "missing wait clock" } }
+    let delay = wait(mut replay.events, tape.input, attempt.outcome, clock)?
+    replay.sleeps.push(Sleep { eventCount: replay.events.len(), milliseconds: delay })
+  } else if tape.clock is .Some {
+    fail InvalidRecording { reason: "unused wait clock" }
+  }
+  if decision is .Synthetic(text) {
+    let session = std.json.Cursor.new(tape.input).field("sessionID")?.as_str()?
+    let data = "{\"sessionID\":${std.json.encode(session)},\"text\":${std.json.encode(text)}}"
+    replay.events.push(runner.Publication { kind: "session.synthetic", data })
+  }
+  move decision
+}
+
+/// Drain a complete recording. A missing or unused observation is an adapter error.
+pub fn drain(
+  at: Position, promotable: Promotable, preflight: Pending,
+  boundaries: [Boundary], attempts: [Tape]
+) -> Replay fails { std.json.Bad, std.Malformed, runner.Unsupported, InvalidRecording } {
+  let replay = Replay {}
+  let boundary: u64 = 0
+  let start = startDrain(at, promotable, preflight)
+  if start is .Active(initial) {
+    let state = initial
+    while true {
+      if boundary == boundaries.len() { fail InvalidRecording { reason: "missing boundary" } }
+      let observed = boundaries[boundary]
+      boundary += 1
+      let next = advanceToStep(mut state, observed.pending, observed.promoted, observed.inputAfterIdle)
+      if next is .Done(result) {
+        replay.exit = Exit.Done(result)
+        break
+      }
+      if next is .Again { continue }
+      let policy = runner.retry.make()
+      while true {
+        if replay.decisions.len() == attempts.len() { fail InvalidRecording { reason: "missing attempt" } }
+        let index = replay.decisions.len()
+        let decision = record(mut replay, mut state, attempts[index], mut policy)?
+        let failed = decision is .Failed || decision is .StepFailed
+        let finished = decision is .Finished
+        replay.decisions.push(move decision)
+        if failed { replay.exit = Exit.Failed }
+        if failed || finished { break }
+      }
+      if replay.exit is .Failed { break }
+    }
+  }
+  if replay.decisions.len() != attempts.len() || boundary != boundaries.len() {
+    fail InvalidRecording { reason: "unused observations" }
+  }
+  move replay
+}

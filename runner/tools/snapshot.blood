@@ -1,0 +1,154 @@
+namespace runner.tools
+
+@derive(Show)
+pub struct Unsupported { reason: str }
+
+/// Host operations correspond to Permission.assert and Permission.allows.
+/// The first suspends until the trusted host supplies a terminal Effect Exit.
+pub service Permission {
+  fn assert_permission(input: str, options: str) -> str fails { Unsupported }
+  fn allows(input: str, options: str) -> bool fails { Unsupported }
+}
+
+struct Call {
+  file: str,
+  path: str,
+  invocation: str,
+  options: str,
+}
+
+priv fn check(ok: bool, reason: str) fails { Unsupported } {
+  if !ok { fail Unsupported { reason: reason.clone() } }
+}
+
+priv fn q(s: str) -> str { std.json.encode(s) }
+
+priv fn raw(c: std.json.Cursor) -> str fails { std.json.Bad, Unsupported } {
+  std.text.from_utf8_slice(c.raw()?) ?? fail Unsupported { reason: "UTF-8" }
+}
+
+priv fn string(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+  c.field(key)?.as_str()?
+}
+
+priv fn fields(c: std.json.Cursor, keys: Vec<str>) fails { std.json.Bad, Unsupported } {
+  let obj = c
+  let seen = Set.new<str>()
+  while true {
+    let .Some(item) = obj.next_field()? else { break }
+    let key = std.text.from_utf8_slice(item.key_raw) ?? fail Unsupported { reason: "field" }
+    check(keys.contains(key), "unsupported field")?
+    check(seen.insert(move key), "duplicate field")?
+  }
+}
+
+priv fn toolError(message: str, extra: str) -> str {
+  let error = "{\"_tag\":\"Tool.Error\",\"message\":${q(message)}$extra}"
+  "{\"_id\":\"Exit\",\"_tag\":\"Failure\",\"cause\":{\"_id\":\"Cause\",\"reasons\":[{\"_tag\":\"Fail\",\"error\":$error}]}}"
+}
+
+priv fn failure(message: str) -> str { toolError(message, "") }
+
+priv fn success(output: str, text: str, metadata: str) -> str {
+  let content = "[{\"type\":\"text\",\"text\":${q(text)}}]"
+  "{\"_id\":\"Exit\",\"_tag\":\"Success\",\"value\":{\"output\":$output,\"content\":$content,\"metadata\":$metadata}}"
+}
+
+priv fn assertion(call: Call, name: str, metadata: str) -> str {
+  let extra = if metadata == "" { "" } else { ",\"metadata\":$metadata" }
+  "{\"action\":${q(name)},\"resources\":[${q(call.path)}],\"save\":[\"*\"]$extra,${call.invocation}}"
+}
+
+priv fn authorize(call: Call, name: str, metadata: str) -> Option<str>
+    needs { Permission } fails { Unsupported, std.json.Bad } {
+  let exit = Permission.assert_permission(assertion(call, name, metadata), call.options)?
+  if exit == r#"{"_id":"Exit","_tag":"Success"}"# { return .None }
+  let result = std.json.Cursor.new(exit)
+  check(string(result, "_id")? == "Exit" && string(result, "_tag")? == "Failure", "permission exit")?
+  let reasons = result.field("cause")?.field("reasons")?
+  let reason = reasons.index(0)?
+  let items = reasons
+  let _ = items.next_elem()?
+  check(items.next_elem()?.is_none(), "multiple reasons")?
+  if string(reason, "_tag")? == "Die" {
+    let tag = string(reason.field("defect")?, "_tag")?
+    check(tag == "Permission.DeclinedError" || tag == "Permission.CancelledError", "permission defect")?
+    return .Some(move exit)
+  }
+  let error = reason.field("error")?
+  check(string(reason, "_tag")? == "Fail", "permission failure")?
+  if string(error, "_tag")? == "Permission.BlockedError" {
+    let denied = string(error, "permission")?
+    let message = error.str_or("reason", "Permission denied: $denied")?
+    return .Some(toolError(message, ",\"error\":${raw(error)?}"))
+  }
+  check(string(error, "_tag")? == "Permission.CorrectedError", "permission error")?
+  .Some(toolError(string(error, "feedback")?, ",\"error\":${raw(error)?}"))
+}
+
+priv fn validate(name: str, input: std.json.Cursor) -> Option<str> fails { std.json.Bad, Unsupported } {
+  let keys: Vec<str> = if name == "edit" { ["path", "oldString", "newString", "replaceAll"] } else { ["path", "offset", "limit"] }
+  fields(input, keys)?
+  let issues = Vec.new<str>()
+  for key in keys {
+    if input.get_field(key)? is .Some(value) {
+      if key == "replaceAll" {
+        if raw(value)? != "true" && raw(value)? != "false" { issues.push("- replaceAll: Expected boolean") }
+      } else if key == "offset" || key == "limit" {
+        let n = value.as_u64()?
+        check(n > 0 && n <= 2147483647, "page range")?
+      } else if value.kind()? != std.json.Kind.Str { issues.push("- $key: Expected string") }
+    } else if key != "replaceAll" && key != "offset" && key != "limit" {
+      issues.push("- $key: Missing key")
+    }
+  }
+  if issues.is_empty() { return .None }
+  let pretty = std.json.format_pretty(raw(input)?)?
+  let details = std.text.join(issues, "\n")
+  .Some(failure("Invalid arguments for tool \"$name\":\n$details\n\nArguments provided:\n$pretty\n\nUpdate the arguments and call the tool again."))
+}
+
+priv fn safeName(path: str) -> bool {
+  if path.is_empty() || path.starts_with(".") || path.len() > 128 { return false }
+  for i in 0..path.len() {
+    let c = path.byte(i)
+    if !(c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 46 || c == 45 || c == 95) { return false }
+  }
+  true
+}
+
+/// root is the caller's exclusive absolute disposable directory. Serialize calls per root.
+pub fn execute(root: str, snapshot: str) -> str
+    needs { Permission, Files } fails { Unsupported, std.json.Bad, std.sys.IoError } {
+  let args = std.json.Cursor.new(snapshot)
+  check(args.raw()?.len() == snapshot.len(), "single snapshot")?
+  fields(args, ["sessionID", "agent", "messageID", "call", "definitions"])?
+  let event = args.field("call")?
+  fields(event, ["type", "id", "name", "input"])?
+  check(string(event, "type")? == "tool-call", "local tool call")?
+  let name = string(event, "name")?
+  check(name == "read" || name == "edit", "direct file tools only")?
+  let defs = args.field("definitions")?
+  let found = false
+  while true {
+    let .Some(entry) = defs.next_elem()? else { break }
+    if entry.index(0)?.as_str()? == name {
+      let definition = entry.index(1)?
+      check(!found && string(definition, "name")? == name && string(definition, "type")? == "tool", "definition")?
+      found = true
+    }
+  }
+  if !found { return failure("Tool is not available for this request: $name") }
+  let input = event.field("input")?
+  if validate(name, input)? is .Some(error) { return error }
+  let path = string(input, "path")?
+  check(safeName(path) && root.starts_with("/") && !root.ends_with("/") && std.path.normalize(root) == root, "confined path")?
+  let file = "$root/$path"
+  let session = q(string(args, "sessionID")?)
+  let agent = q(string(args, "agent")?)
+  let source = "{\"type\":\"tool\",\"messageID\":${q(string(args, "messageID")?)},\"id\":${q(string(event, "id")?)}}"
+  let invocation = "\"sessionID\":$session,\"agent\":$agent,\"source\":$source"
+  let options = "{\"aliases\":{${q(path)}:[${q(file)}]}}"
+  let call = Call { file, path, invocation, options }
+  if name == "read" { read(call, input)? } else { edit(call, input)? }
+}

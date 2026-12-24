@@ -1,0 +1,74 @@
+namespace runner
+pub fn pump_line(row: Publication) -> str {
+  "{\"publish\":[${definition(row.kind)},${row.data}]}\n"
+}
+
+namespace runner.provider
+
+// Test-only pipe. stdin carries StreamEvent or AIError lines. Descriptor 3 wakes a blocked read.
+priv fn pump_line_in() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, runner.Unsupported } {
+  let bytes = std.bytes.Bytes.new()
+  loop {
+    if std.sys.Stdio.read_in_max(mut bytes, 1)? == 0 {
+      if bytes.is_empty() { return "" }
+      fail runner.Unsupported { reason: "truncated oracle output" }
+    }
+    if bytes.view_of()[bytes.len() - 1] == 10 { break }
+  }
+  let line = bytes.to_str()?
+  line[..line.len() - 1].clone()
+}
+
+layer Rows: Publications needs { std.sys.Stdio } {
+  fn publish(row: runner.Publication) fails { runner.Unsupported } {
+    let line = runner.pump_line(row)
+    std.sys.Stdio.write_out(line) ?? fail runner.Unsupported { reason: "oracle publication" }
+  }
+}
+
+layer PumpOracle: AI needs { std.sys.Stdio, std.sys.Env, std.os.Libc } {
+  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 fails { runner.Unsupported } {
+    let opt = options ?? "null"
+    let ctx = if context is .Some(id) { "$id" } else { "null" }
+    std.sys.Stdio.write_out("$request\n$opt\n$ctx\n") ?? fail runner.Unsupported { reason: "oracle output" }
+    0
+  }
+  fn pull(mut handle: u64) -> Read fails { runner.Unsupported } {
+    let args = std.os.args()
+    let fds = std.os.poll_batch(0, std.os.POLLIN)
+    fds.items[1] = std.os.PollFd { fd: 3, events: std.os.POLLIN, revents: 0 }
+    std.sys.Stdio.write_out("pull\n") ?? fail runner.Unsupported { reason: "oracle ready" }
+    let count = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(2), 10000) ?? fail runner.Unsupported { reason: "poll" }
+    if count == 0 { fail runner.Unsupported { reason: "oracle timeout" } }
+    if fds.items[1].revents == std.os.POLLIN {
+      let id = std.num.parse_u64(args[3]) ?? fail runner.Unsupported { reason: "interrupt id" }
+      return .Interrupted(id)
+    }
+    if fds.items[1].revents != 0 { fail runner.Unsupported { reason: "bad cancellation fd" } }
+    let line = pump_line_in() ?? fail runner.Unsupported { reason: "oracle read" }
+    if line.is_empty() { return .Eof }
+    let doc = std.json.Cursor.new(line)
+    if (doc.opt_field("_tag") ?? .None).is_some() { return .Failed(move line) }
+    .Event(move line)
+  }
+  fn close(handle: u64) {}
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { runner.Unsupported, std.json.Bad, std.sys.IoError } {
+  provide { PumpOracle, Rows, std.os.Libc } {
+    let args = std.os.args()
+    assert args.len() == 4 && args[1] == "null"
+    let call = prepared(args[0], .None)?
+    let live = start(args[2], call)?
+    let exit = pump(mut live, call)?
+    let policy = runner.retry.make()
+    let observed: Option<bool> = if exit is .Interrupted(_) {
+      let sample: [u8; 1] = [0]
+      let count = std.os.Libc.read(3, mut sample) ?? fail runner.Unsupported { reason: "snapshot poll" }
+      if count != 1 || (sample[0] != 48 && sample[0] != 49) { fail runner.Unsupported { reason: "missing snapshot state" } }
+      .Some(sample[0] == 49)
+    } else { .None }
+    let result = complete(mut live, exit, observed, mut policy)?
+    std.sys.Stdio.write_out(runner.jsonl(result))?
+  }
+}

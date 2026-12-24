@@ -1,0 +1,25 @@
+namespace runner
+
+test "text emits first delta immediately and batches until end" {
+    let s = Step { session_id: "ses_test", assistant_id: "msg_test", agent: "build", model: "{}" }
+    publish(mut s, std.json.Cursor.new(r#"{"type":"text-start","id":"a"}"#))?
+    publish(mut s, std.json.Cursor.new(r#"{"type":"text-delta","id":"a","text":"a"}"#))?
+    publish(mut s, std.json.Cursor.new(r#"{"type":"text-delta","id":"a","text":"b"}"#))?
+    publish(mut s, std.json.Cursor.new(r#"{"type":"text-delta","id":"a","text":"c"}"#))?
+    assert s.events.len() == 4
+    publish(mut s, std.json.Cursor.new(r#"{"type":"text-end","id":"a"}"#))?
+    assert s.events.len() == 6
+    assert s.events[4].data.contains(r#""delta":"bc""#)
+    assert s.events[5].data.contains(r#""text":"abc""#)
+}
+
+test "a relay duplicate can only precede input" {
+    let s = Step { session_id: "s", assistant_id: "m", agent: "build", model: "{}" }
+    let start = std.json.Cursor.new(r#"{"type":"tool-input-start","id":"t","name":"read"}"#)
+    publish(mut s, start)?
+    publish(mut s, start)?
+    assert s.events.len() == 3
+    publish(mut s, std.json.Cursor.new(r#"{"type":"tool-input-delta","id":"t","name":"read","text":"{"}"#))?
+    publish(mut s, start)?
+    assert s.defect == "Duplicate tool input start: t"
+}

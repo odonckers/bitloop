@@ -1,0 +1,104 @@
+namespace runner
+
+// One serial consumer at SessionStep's AI.Service boundary. The host owns
+// transport, correlation, cancellation delivery and all actual effects.
+@derive(Copy)
+priv enum Phase { Replay, Reading, Waiting, Allowed, Declined, Closed }
+
+pub struct Stream {
+    priv step: Step
+    priv header: str
+    priv phase: Phase
+    priv request: str = ""
+    priv service: runner.permission.Service
+}
+
+pub fn begin(input: str) -> Stream fails { std.json.Bad, Unsupported } {
+    let step = initial(input)?
+    let doc = std.json.Cursor.new(input)
+    for key in ["events", "streamFailure", "streamInterrupted", "decision", "toolResult"] {
+        if doc.opt_field(key)?.is_some() { fail Unsupported { reason: "effect in stream header" } }
+    }
+    Stream { step, header: input.clone(), phase: .Reading, service: runner.permission.Service.new() }
+}
+
+pub fn feed(mut stream: Stream, event: str) fails { std.json.Bad, Unsupported } {
+    if !(stream.phase is .Reading) { fail Unsupported { reason: "stream not reading" } }
+    stream.phase = .Closed
+    let doc = std.json.Cursor.new(event)
+    doc.skip_value()?
+    if !doc.at_end() { fail Unsupported { reason: "expected one stream event" } }
+    publish(mut stream.step, std.json.Cursor.new(event))?
+    stream.phase = .Reading
+}
+
+pub fn drain(mut stream: Stream) -> Vec<Publication> {
+    std.mem.take(mut stream.step.events)
+}
+
+// EOF for the reference's deferred executor. The upstream fixture provides
+// the request ID. Waiting does not accept an execution result.
+pub fn hold(mut stream: Stream, request_id: str) fails { std.json.Bad, Unsupported } {
+    if !(stream.phase is .Reading) || stream.step.defect != "" || stream.step.provider_failed {
+        fail Unsupported { reason: "cannot suspend stream" }
+    }
+    let header = std.json.Cursor.new(stream.header)
+    let last = header.bool_or("lastStep", false)?
+    let ends = header.str_or("endsTurnTool", "")?
+    let index = stream.step.tools.len()
+    for i in 0..stream.step.tools.len() {
+        let tool = stream.step.tools[i]
+        if !tool.called || tool.hosted || tool.settled || tool.malformed { continue }
+        if last && ends != tool.name { fail Unsupported { reason: "last step" } }
+        if index != stream.step.tools.len() { fail Unsupported { reason: "concurrent local tool fibers" } }
+        index = i
+    }
+    if index == stream.step.tools.len() { fail Unsupported { reason: "missing local call" } }
+    stream.phase = .Closed
+    streamed(mut stream.step)?
+    ask_tool(mut stream.step, index, request_id, mut stream.service)?
+    stream.request = request_id.clone()
+    stream.phase = .Waiting
+}
+
+// True means the matching assertion succeeded. It grants no authority
+// outside this location. The host must supply a trusted recorded reply.
+pub fn reply(mut stream: Stream, answer: str) -> bool fails { std.json.Bad, Unsupported } {
+    if !(stream.phase is .Waiting) { fail Unsupported { reason: "no pending permission" } }
+    let rejected = resolve(mut stream.step, mut stream.service, stream.request, answer)?
+    stream.phase = if rejected { Phase.Declined } else { Phase.Allowed }
+    !rejected
+}
+
+pub fn cancel(mut stream: Stream, fiber_id: u64, mut policy: runner.retry.Policy) -> Attempt fails { std.json.Bad, Unsupported } {
+    finish(mut stream, "{\"streamInterrupted\":true,\"fiberId\":$fiber_id}", mut policy)?
+}
+
+pub fn finish(mut stream: Stream, exit: str, mut policy: runner.retry.Policy) -> Attempt fails { std.json.Bad, Unsupported } {
+    if stream.phase is .Closed { fail Unsupported { reason: "stream closed" } }
+    let doc = std.json.Cursor.new(exit)
+    doc.skip_value()?
+    if !doc.at_end() { fail Unsupported { reason: "expected one stream exit" } }
+    let fields = std.json.Cursor.new(exit)
+    let seen = Set.new<str>()
+    let allowed: Vec<str> = ["streamInterrupted", "fiberId", "snapshotReady", "streamFailure", "toolResult", "retryPolicy", "retry"]
+    while fields.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if !allowed.contains(key) ||
+            !seen.insert(move key) { fail Unsupported { reason: "invalid stream exit field" } }
+    }
+    let end = std.json.Cursor.new(exit)
+    let interrupt = end.bool_or("streamInterrupted", false)?
+    if stream.phase is .Waiting && !interrupt { fail Unsupported { reason: "permission pending" } }
+    if end.opt_field("streamFailure")?.is_some() && (interrupt || !(stream.phase is .Reading)) {
+        fail Unsupported { reason: "conflicting provider exit" }
+    }
+    if end.opt_field("toolResult")?.is_some() && (interrupt || !(stream.phase is .Allowed)) {
+        fail Unsupported { reason: "unexpected tool result" }
+    }
+    let tape = spread(stream.header, exit)?
+    let phase = stream.phase
+    stream.phase = .Closed
+    stream.service = runner.permission.Service.new()
+    settle(mut stream.step, std.json.Cursor.new(tape), phase, mut policy)?
+}

@@ -1,0 +1,171 @@
+// OpenCode packages/core/src/permission.ts, MIT. See ../LICENSE.opencode.
+namespace runner.permission
+
+@derive(std.Json)
+struct Reply { requestID: str, reply: str }
+
+@derive(std.Json)
+struct WithMessage { requestID: str, reply: str, message: str }
+
+@derive(std.Json)
+struct Replied { sessionID: str, requestID: str, reply: str }
+
+@derive(std.Json)
+struct AskResult { id: str, effect: str }
+
+struct Pending { input: Input, waiting: bool, saves: bool }
+
+/// The Exit of an assert resumed by reply or close.
+pub struct Settlement { id: str, exit: str }
+
+/// One location's pending requests and ordered callback recordings.
+pub struct Service {
+  priv closed: bool,
+  priv pending: Map<str, Pending>,
+  events: Vec<str>,
+  settled: Vec<Settlement>,
+}
+
+/// Start an open location with empty recordings.
+pub fn Service.new() -> Service {
+  Service { closed: false, pending: Map.new<str, Pending>(), events: [], settled: [] }
+}
+
+fn success() -> str { r#"{"_id":"Exit","_tag":"Success"}"# }
+
+priv fn returned(value: str) -> str {
+  "{\"_id\":\"Exit\",\"_tag\":\"Success\",\"value\":$value}"
+}
+
+fn failure(error: str, defect: bool) -> str {
+  let reason = if defect { "{\"_tag\":\"Die\",\"defect\":$error}" }
+    else { "{\"_tag\":\"Fail\",\"error\":$error}" }
+  "{\"_id\":\"Exit\",\"_tag\":\"Failure\",\"cause\":{\"_id\":\"Cause\",\"reasons\":[$reason]}}"
+}
+
+fn request_error(tag: str, id: str, defect: bool) -> str {
+  let request = std.json.encode(id)
+  failure("{\"_tag\":\"Permission.$tag\",\"requestID\":$request}", defect)
+}
+
+fn publish(event: str, data: str) -> str {
+  "{\"publish\":[{\"type\":\"permission.$event\",\"durability\":\"ephemeral\"},$data]}"
+}
+
+fn Service.create(mut service: Service, input: Input, waiting: bool, extra: str) -> Option<str> {
+  if service.closed { return .Some(cancelled()) }
+  if service.pending.contains(input.id) {
+    return .Some(request_error("AlreadyExistsError", input.id, waiting))
+  }
+  let id = std.json.encode(input.id)
+  let session = std.json.encode(input.sessionID)
+  let action = std.json.encode(input.action)
+  let resources = std.json.encode(input.resources)
+  let source = std.json.encode(input.source)
+  let request = "{\"id\":$id,\"sessionID\":$session,\"action\":$action,\"resources\":$resources$extra,\"source\":$source}"
+  service.pending.insert(input.id.clone(), Pending { input: input.clone(), waiting, saves: !extra.is_empty() })
+  service.events.push(publish("asked", request))
+  return .None
+}
+
+/// Record a prompt if required and return the immediate AskResult Exit.
+pub fn Service.ask(mut service: Service, raw: str, rules: str) -> str fails { Unsupported } {
+  let input = input_of(raw)?
+  let policy = relevant(rules, input.action)?
+  let effect = if service.closed { "deny" } else { evaluate_all(input, policy) }
+  if effect == "ask" {
+    if service.create(input, false, "") is .Some(error) { return error }
+  }
+  returned(std.json.encode(AskResult { id: input.id.clone(), effect }))
+}
+
+/// Return the boolean Exit without publishing or waiting.
+pub fn allows(raw: str, rules: str) -> str fails { Unsupported } {
+  let input = input_of(raw)?
+  returned(std.json.encode(evaluate_all(input, relevant(rules, input.action)?) == "allow"))
+}
+
+/// None suspends the caller until its ID appears in settled.
+pub fn Service.assert_permission(mut service: Service, raw: str, rules: str) -> Option<str> fails { Unsupported } {
+  let input = input_of(raw)?
+  let policy = relevant(rules, input.action)?
+  let effect = evaluate_all(input, policy)
+  if effect == "allow" { return .Some(success()) }
+  if effect == "deny" { return .Some(blocked(input, policy, "")) }
+  service.create(input, true, "")
+}
+
+fn blocked(input: Input, policy: Vec<Rule>, reason: str) -> str {
+  let rules = std.json.encode(policy)
+  let action = std.json.encode(input.action)
+  let resources = std.json.encode(input.resources)
+  let extra = if reason.is_empty() { "" } else { ",\"reason\":${std.json.encode(reason)}" }
+  failure("{\"_tag\":\"Permission.BlockedError\",\"rules\":$rules,\"permission\":$action,\"resources\":$resources$extra}", false)
+}
+
+fn reply_of(raw: str) -> WithMessage fails { Unsupported } {
+  let result = try compact<Reply>(raw)
+  if result is .Ok(value) {
+    return WithMessage { requestID: value.requestID.clone(), reply: value.reply.clone(), message: "" }
+  }
+  compact<WithMessage>(raw)?
+}
+
+fn resolution(answer: WithMessage) -> str {
+  if answer.reply != "reject" { return success() }
+  if answer.message.is_empty() {
+    return failure(r#"{"_tag":"Permission.DeclinedError"}"#, true)
+  }
+  let feedback = std.json.encode(answer.message)
+  failure("{\"_tag\":\"Permission.CorrectedError\",\"feedback\":$feedback}", false)
+}
+
+/// Apply a recorded reply and resume any affected assertions.
+pub fn Service.reply(mut service: Service, raw: str) -> str fails { Unsupported } {
+  let answer = reply_of(raw)?
+  if !answer.requestID.starts_with("per") ||
+      (answer.reply != "reject" && answer.reply != "once" && answer.reply != "always") {
+    fail Unsupported {}
+  }
+  let .Some(existing) = service.pending.lookup(answer.requestID) else {
+    return request_error("NotFoundError", answer.requestID, false)
+  }
+  if existing.saves && answer.reply == "always" { fail Unsupported {} }
+  let ids = Vec.new<str>()
+  ids.push(answer.requestID.clone())
+  if answer.reply == "reject" {
+    for id in service.pending.keys_view() {
+      let .Some(item) = service.pending.get_view(id) else { continue }
+      if id != answer.requestID && item.input.sessionID == existing.input.sessionID &&
+          item.input.source.messageID == existing.input.source.messageID {
+        ids.push(id.clone())
+      }
+    }
+  }
+  service.settle(ids, answer.reply, resolution(answer))
+  success()
+}
+
+fn Service.settle(mut service: Service, ids: Vec<str>, reply: str, exit: str) {
+  for id in ids {
+    let .Some(item) = service.pending.shift_remove(id) else { continue }
+    let data = Replied {
+      sessionID: item.input.sessionID.clone(), requestID: id.clone(), reply: reply.clone(),
+    }
+    service.events.push(publish("replied", std.json.encode(data)))
+    if item.waiting { service.settled.push(Settlement { id: id.clone(), exit: exit.clone() }) }
+  }
+}
+
+fn cancelled() -> str {
+  failure(r#"{"_tag":"Permission.CancelledError"}"#, true)
+}
+
+/// Reject pending prompts in insertion order and cancel waiting assertions.
+pub fn Service.close(mut service: Service) -> str {
+  service.closed = true
+  let ids = Vec.new<str>()
+  for id in service.pending.keys_view() { ids.push(id.clone()) }
+  service.settle(ids, "reject", cancelled())
+  success()
+}

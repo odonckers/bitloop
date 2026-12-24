@@ -1,0 +1,56 @@
+namespace runner.permission
+
+fn edit_input() -> str {
+  r#"{"id":"per_denied","sessionID":"ses_reference","agent":"build","action":"edit","resources":["value.js"],"source":{"type":"tool","messageID":"msg_denied","id":"call_denied"}}"#
+}
+
+test "a configured deny fails without asking" {
+  let service = Service.new()
+  let rules = r#"[{"action":"*","resource":"*","effect":"deny"}]"#
+  let result = service.assert_permission(edit_input(), rules) ?? .None
+  assert result is .Some(exit) && exit == r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Fail","error":{"_tag":"Permission.BlockedError","rules":[{"action":"*","resource":"*","effect":"deny"}],"permission":"edit","resources":["value.js"]}}]}}"#
+  assert service.events.is_empty()
+}
+
+test "a user rejection resumes the suspended assert with a defect" {
+  let service = Service.new()
+  let result = service.assert_permission(edit_input(), "[]") ?? .Some("unsupported")
+  assert result.is_none()
+  assert service.events[0] == r#"{"publish":[{"type":"permission.asked","durability":"ephemeral"},{"id":"per_denied","sessionID":"ses_reference","action":"edit","resources":["value.js"],"source":{"type":"tool","messageID":"msg_denied","id":"call_denied"}}]}"#
+  assert (service.reply(r#"{"requestID":"per_denied","reply":"reject"}"#) ?? "") == r#"{"_id":"Exit","_tag":"Success"}"#
+  assert service.events[1] == r#"{"publish":[{"type":"permission.replied","durability":"ephemeral"},{"sessionID":"ses_reference","requestID":"per_denied","reply":"reject"}]}"#
+  assert service.settled[0].exit == r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Die","defect":{"_tag":"Permission.DeclinedError"}}]}}"#
+}
+
+test "unsupported rules and request fields never create a prompt" {
+  let service = Service.new()
+  let wildcard = r#"[{"action":"edit","resource":"*.js","effect":"allow"}]"#
+  let saved = edit_input().replace(r#""source":"#, r#""save":["*"],"source":"#)
+  let invalid = try service.ask(edit_input(), wildcard)
+  let extra = try service.assert_permission(saved, "[]")
+  let malformed = try allows("{}", "[]")
+  assert invalid.is_err() && extra.is_err() && malformed.is_err()
+  assert service.events.is_empty()
+}
+
+test "an unknown decision leaves the request pending" {
+  let service = Service.new()
+  let result = service.assert_permission(edit_input(), "[]") ?? .Some("unsupported")
+  assert result.is_none()
+  let invalid = try service.reply(r#"{"requestID":"per_denied","reply":"allow"}"#)
+  assert invalid.is_err()
+  assert service.events.len() == 1 && service.settled.is_empty()
+  assert (service.reply(r#"{"requestID":"per_denied","reply":"once"}"#) ?? "") == r#"{"_id":"Exit","_tag":"Success"}"#
+  assert service.settled[0].exit == r#"{"_id":"Exit","_tag":"Success"}"#
+}
+
+test "close cancels a waiting assert and denies new asks" {
+  let service = Service.new()
+  let result = service.assert_permission(edit_input(), "[]") ?? .Some("unsupported")
+  assert result.is_none()
+  assert service.close() == r#"{"_id":"Exit","_tag":"Success"}"#
+  assert service.settled[0].exit == r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Die","defect":{"_tag":"Permission.CancelledError"}}]}}"#
+  let allow = r#"[{"action":"*","resource":"*","effect":"allow"}]"#
+  assert (service.ask(edit_input(), allow) ?? "") == r#"{"_id":"Exit","_tag":"Success","value":{"id":"per_denied","effect":"deny"}}"#
+  assert service.events.len() == 2
+}

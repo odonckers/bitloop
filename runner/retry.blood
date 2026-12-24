@@ -1,0 +1,184 @@
+// Port of OpenCode session/runner/retry.ts and its ModelRetry policy.
+// Copyright (c) 2025 opencode. MIT notice and source pins in retry.md.
+namespace runner.retry
+
+/// One logical step's schedules and shared attempt and timeout counts.
+/// Pass the state by mutable reference across attempts. Keep a single owner.
+pub struct Policy {
+    priv attempt: u64 = 1,
+    priv timeouts: u64 = 0,
+    priv general: u64 = 0,
+    priv offline: u64 = 0,
+    priv first_offline: u64 = 0,
+}
+
+/// Begin a fresh policy inside each SessionRunner.runStep.
+pub fn make() -> Policy { Policy {} }
+
+/// An empty decision skips the hook. Keep the original delay for invalid overrides.
+pub struct Proposal {
+    attempt: u64 = 0,
+    delay: u64 = 0,
+    decision: str = "",
+}
+
+/// Bus publication and absolute deadline in milliseconds.
+pub struct Scheduled {
+    kind: str = "session.retry.scheduled",
+    payload: str,
+    at: u64,
+}
+
+priv fn certificate(code: str, message: str) -> bool {
+    let bytes = std.bytes.of_str("$code $message")
+    for b in mut bytes {
+        if b >= 65 && b <= 90 { b = b + 32 }
+    }
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    for pattern in ["err_cert_", "err_tls_cert_", "depth_zero_self_signed_cert",
+        "self_signed_cert_in_chain", "unable_to_verify_leaf_signature",
+        "unable_to_get_issuer_cert", "cert_has_expired", "cert_not_yet_valid",
+        "cert_signature_failure", "cert_revoked", "hostname_mismatch", "unknown_ca",
+        "certificate verify failed", "self signed certificate", "self-signed certificate"] {
+        if text.contains(pattern) { return true }
+    }
+    false
+}
+
+priv fn unreachable(code: str) -> bool {
+    code == "ENOTFOUND" || code == "EAI_AGAIN" || code == "ENETUNREACH" ||
+        code == "EHOSTUNREACH" || code == "ENETDOWN"
+}
+
+priv fn jitter(index: u64, offline: bool, random: f64) -> u64 {
+    let cap: f64 = if offline { 30000.0 } else { 10000.0 }
+    let base: f64 = 2000.0
+    let n: u64 = 1
+    while n < index && base < cap {
+        base = base * 2.0
+        n = n + 1
+    }
+    if base > cap { base = cap }
+    let ms = base * 0.8 * (1.0 - random) + base * 1.2 * random
+    // Effect Duration rounds fractional milliseconds to nanos before the ceiling.
+    let delay = std.f64.ceil(std.f64.round(ms * 1000000.0) / 1000000.0).to_u64()
+    if offline && delay > 30000 { 30000 } else { delay }
+}
+
+priv fn document(bytes: [u8]) -> std.json.Cursor fails { std.json.Bad } {
+    let stream = std.json.Cursor.new(bytes)
+    let .Some(value) = stream.next_doc()? else {
+        fail std.json.Bad { at: 0, expected: "callback object", found: .End }
+    }
+    let end = value.raw()?.len()
+    if stream.next_doc()? is .Some(_) {
+        fail std.json.Bad { at: end, expected: "end of input", found: .Other }
+    }
+    std.json.Cursor.new(bytes)
+}
+
+priv fn step(mut state: Policy, input: std.json.Cursor) -> Proposal fails { std.json.Bad } {
+    let reason = input.field("cause")?.field("reason")?
+    let tag = reason.field("_tag")?.as_str()?
+    let retry = input.field("retry")?.as_bool()?
+    let code = reason.str_or("code", "")?
+    if tag == "Network" && certificate(code, reason.str_or("message", "")?) {
+        return Proposal {}
+    }
+    let offline = retry && tag == "Network" && unreachable(code)
+    let now = if offline { input.field("now")?.as_u64()? } else { 0 }
+    if offline {
+        if state.offline != 0 && now > state.first_offline && now - state.first_offline > 3600000 { return Proposal {} }
+    } else if state.general >= 10 { return Proposal {} }
+    let random = input.field("random")?.as_f64()?
+    if random < 0.0 || random >= 1.0 {
+        fail std.json.Bad { at: 0, field: .Some("random"), expected: "sample in [0,1)", found: .Number }
+    }
+    let index = if offline { state.offline + 1 } else { state.general + 1 }
+    let delay = jitter(index, offline, random)
+    if tag == "RateLimit" || tag == "Provider" {
+        let minimum = reason.u64_or("retryAfterMs", 0)?
+        if minimum > delay { delay = if minimum > 900000 { 900000 } else { minimum } }
+    }
+    if offline {
+        if state.offline == 0 { state.first_offline = now }
+        state.offline = index
+    } else { state.general = index }
+    state.attempt = state.attempt + 1
+    if tag == "Timeout" { state.timeouts = state.timeouts + 1 }
+    let decision = if retry && state.timeouts <= 3 {
+        "{\"retry\":true,\"delay\":$delay}"
+    } else { r#"{"retry":false}"# }
+    Proposal { attempt: state.attempt, delay, decision }
+}
+
+/// Advance one callback with the caller's Effect clock and random sample.
+pub fn policy(mut state: Policy, input: str) -> Proposal fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(input)
+    step(mut state, document(bytes)?)?
+}
+
+priv fn raw(c: std.json.Cursor, name: str) -> str fails { std.json.Bad } {
+    std.text.from_utf8_slice(c.field(name)?.raw()?) ?? ""
+}
+
+/// Serialize the event before invoking the plugin. Empty means no invocation.
+pub fn event(p: Proposal, input: str) -> str fails { std.json.Bad } {
+    if p.decision.is_empty() { return "" }
+    let bytes = std.bytes.of_str(input)
+    let c = document(bytes)?
+    let session = raw(c, "sessionID")?
+    let agent = raw(c, "agent")?
+    let model = raw(c, "model")?
+    let error = raw(c, "error")?
+    "{\"sessionID\":$session,\"agent\":$agent,\"model\":$model,\"error\":$error,\"attempt\":${p.attempt},\"decision\":${p.decision}}"
+}
+
+priv fn normalize(p: Proposal, decision: str) -> str fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(decision)
+    let c = document(bytes)?
+    if !c.field("retry")?.as_bool()? { return decision.clone() }
+    let value = c.field("delay")?.as_f64() ?? -1.0
+    if value > 9007199254740991.0 { return "" }
+    let delay = if value >= 0.0 { std.f64.ceil(value).to_u64() } else { p.delay }
+    "{\"retry\":true,\"attempt\":${p.attempt},\"delay\":$delay}"
+}
+
+/// Apply the post-hook decision JSON. Pass an empty string for an unchanged hook.
+pub fn finish(p: Proposal, hook: str) -> str {
+    if p.decision.is_empty() { return r#"{"retry":false}"# }
+    normalize(p, if hook.is_empty() { p.decision } else { hook }) ?? ""
+}
+
+/// Decide a single callback on a fresh policy, optionally replaying input.hook.
+pub fn decide(input: str) -> str {
+    let state = make()
+    let bytes = std.bytes.of_str(input)
+    let c = document(bytes) ?? return ""
+    let p = step(mut state, c) ?? return ""
+    finish(p, raw(c, "hook") ?? "")
+}
+
+/// Prepare RetryScheduled before the caller publishes and rereads its clock.
+pub fn wait(input: str, decision: str, scheduled: u64) -> Scheduled fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(input)
+    let c = document(bytes)?
+    let session = raw(c, "sessionID")?
+    let message = raw(c, "assistantMessageID")?
+    let error = raw(c, "error")?
+    let result = std.bytes.of_str(decision)
+    let d = document(result)?
+    let attempt = d.field("attempt")?.as_u64()?
+    let delay = d.field("delay")?.as_u64()?
+    if scheduled > 9007199254740991 || delay > 9007199254740991 - scheduled {
+        fail std.json.Bad { at: 0, field: .Some("delay"), expected: "safe deadline", found: .Number }
+    }
+    let at = scheduled + delay
+    let payload = "{\"sessionID\":$session,\"assistantMessageID\":$message,\"attempt\":$attempt,\"at\":$at,\"error\":$error}"
+    Scheduled { payload, at }
+}
+
+/// Milliseconds left to sleep after a successful publication.
+pub fn remaining(schedule: Scheduled, now: u64) -> u64 {
+    if now >= schedule.at { 0 } else { schedule.at - now }
+}

@@ -1,0 +1,50 @@
+namespace runner.provider
+
+/// Resolve input.model.model.api.metadataKey ?? input.model.model.provider.
+/// A short model ref alone cannot resolve the API's metadata namespace.
+pub fn bind_model(input: str, model: str) -> str fails { runner.Unsupported, std.json.Bad } {
+    let info = object(model)?
+    let key = if info.field("api")?.opt_str("metadataKey")? is .Some(api_key) {
+        api_key.clone()
+    } else { info.field("provider")?.as_str()? }
+    let doc = object(input)?
+    if doc.opt_str("metadataKey")? is .Some(given) {
+        if given != key { fail runner.Unsupported { reason: "conflicting metadata namespace" } }
+        return input.clone()
+    }
+    let raw = input.trim()
+    let separator = if doc.next_field()?.is_some() { "," } else { "" }
+    "${raw[..raw.len()-1]}$separator\"metadataKey\":${std.json.encode(key)}}"
+}
+
+/// Use the resolved model carried by the actual prepared request.
+pub fn start(input: str, call: Prepared) -> runner.Stream fails { runner.Unsupported, std.json.Bad } {
+    let model = raw_object(object(call.request)?.field("model")?)?
+    runner.begin(bind_model(input, model)?)?
+}
+
+/// One complete read. The caller owns AI.close and can drain publications
+/// before pulling again. Only a terminal Read ends consumption.
+pub fn pull(mut stream: runner.Stream, mut handle: u64) -> Read needs { AI } fails { runner.Unsupported, std.json.Bad } {
+    let read = AI.pull(mut handle)?
+    if read is .Event(raw) { runner.feed(mut stream, raw)? }
+    if read is .Failed(error) && object(error)?.field("_tag")?.as_str()? != "AI.Error" {
+        fail runner.Unsupported { reason: "expected AI.Error" }
+    }
+    move read
+}
+
+/// Poll the start snapshot at interruption, before closing the source.
+/// For deferred local execution use runner.hold on Eof instead.
+pub fn complete(mut stream: runner.Stream, read: Read, snapshot_ready: Option<bool>, mut policy: runner.retry.Policy)
+        -> runner.Attempt fails { runner.Unsupported, std.json.Bad } {
+    match read {
+        .Event(_) => fail runner.Unsupported { reason: "stream still active" }
+        .Eof => runner.finish(mut stream, "{}", mut policy)?
+        .Failed(error) => runner.finish(mut stream, "{\"streamFailure\":$error}", mut policy)?
+        .Interrupted(id) => {
+            let observed = if snapshot_ready is .Some(ready) { ",\"snapshotReady\":$ready" } else { "" }
+            runner.finish(mut stream, "{\"streamInterrupted\":true,\"fiberId\":$id$observed}", mut policy)?
+        }
+    }
+}

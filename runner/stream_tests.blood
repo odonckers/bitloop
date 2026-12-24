@@ -1,0 +1,79 @@
+namespace runner
+
+priv fn header() -> str {
+    r#"{"sessionID":"ses_stream","assistantMessageID":"msg_stream","agent":"build","model":{"id":"fixture","providerID":"test"},"clock":0,"cost":[]}"#
+}
+
+priv fn local_stream() -> Stream fails { std.json.Bad, Unsupported } {
+    let stream = begin(header())?
+    feed(mut stream, r#"{"type":"tool-call","id":"call_edit","name":"edit","input":{"filePath":"value.js"}}"#)?
+    feed(mut stream, r#"{"type":"finish","reason":"tool-calls"}"#)?
+    hold(mut stream, "per_edit")?
+    move stream
+}
+
+test "draining fragments before EOF never repeats them" {
+    let stream = begin(header())?
+    let policy = runner.retry.make()
+    feed(mut stream, r#"{"type":"text-start","id":"a"}"#)?
+    assert drain(mut stream).len() == 3
+    feed(mut stream, r#"{"type":"text-delta","id":"a","text":"Hi"}"#)?
+    let delta = drain(mut stream)
+    assert delta.len() == 1 && delta[0].kind == "session.text.delta"
+    assert drain(mut stream).is_empty()
+    let result = cancel(mut stream, 7, mut policy)?
+    assert result.failure == r#"{"_id":"Cause","reasons":[{"_tag":"Interrupt","fiberId":7}]}"#
+    assert result.events[0].kind == "session.text.ended"
+    assert result.events[2].kind == "session.step.failed"
+    let invalid1: Option<Attempt> = try finish(mut stream, "{}", mut policy)
+    assert invalid1.is_none()
+}
+
+test "a suspended assertion cannot accept a result or mismatched reply" {
+    let stream = local_stream()?
+    let policy = runner.retry.make()
+    let rows = drain(mut stream)
+    assert rows[rows.len() - 1].kind == "permission.asked"
+    let invalid2: Option<Attempt> = try finish(mut stream, r#"{"toolResult":{"content":[{"type":"text","text":"ok"}]}}"#, mut policy)
+    assert invalid2.is_none()
+    let invalid3: Option<bool> = try reply(mut stream, r#"{"requestID":"per_wrong","reply":"once"}"#)
+    assert invalid3.is_none()
+    let invalid4: Option<bool> = try reply(mut stream, r#"{"requestID":"per_edit","reply":"reject","reply":"once"}"#)
+    assert invalid4.is_none()
+    assert drain(mut stream).is_empty()
+    let result = cancel(mut stream, 8, mut policy)?
+    assert result.events[0].kind == "session.tool.failed"
+    assert result.events[1].kind == "session.step.failed"
+    let invalid5: Option<bool> = try reply(mut stream, r#"{"requestID":"per_edit","reply":"once"}"#)
+    assert invalid5.is_none()
+}
+
+test "a matching recorded reply resumes one pending assertion once" {
+    let stream = local_stream()?
+    let policy = runner.retry.make()
+    assert reply(mut stream, r#"{"requestID":"per_edit","reply":"once"}"#)?
+    let invalid6: Option<bool> = try reply(mut stream, r#"{"requestID":"per_edit","reply":"reject"}"#)
+    assert invalid6.is_none()
+    let result = finish(mut stream, r#"{"toolResult":{"content":[{"type":"text","text":"ok"}]}}"#, mut policy)?
+    assert result.events[result.events.len()-2].kind == "session.tool.success"
+    assert result.outcome == r#"{"needsContinuation":true,"_tag":"Completed"}"#
+}
+
+test "a denied call resumes with a user interrupt" {
+    let stream = local_stream()?
+    let policy = runner.retry.make()
+    assert !reply(mut stream, r#"{"requestID":"per_edit","reply":"reject"}"#)?
+    let result = finish(mut stream, r#"{"fiberId":3}"#, mut policy)?
+    assert result.events[result.events.len()-2].kind == "session.tool.failed"
+    assert result.failure == r#"{"_id":"Cause","reasons":[{"_tag":"Interrupt","fiberId":3}]}"#
+}
+
+test "missing snapshot observation or metadata key fails explicitly" {
+    let stream = begin(header())?
+    let policy = runner.retry.make()
+    let result: Option<Attempt> = try cancel(mut stream, 17, mut policy)
+    assert result.is_none()
+    let second = begin(header())?
+    let invalid: Option<()> = try feed(mut second, r#"{"type":"text-start","id":"t","native":{"test":{}}}"#)
+    assert invalid.is_none()
+}

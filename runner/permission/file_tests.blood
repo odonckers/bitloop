@@ -1,0 +1,103 @@
+namespace runner.permission
+
+fn read_call() -> str {
+  r#"{"action":"read","resources":["value.js"],"save":["*"],"sessionID":"ses_reference","agent":"build","source":{"type":"tool","messageID":"msg_0","id":"call_0"}}"#
+}
+
+fn file_options() -> str { r#"{"aliases":{"value.js":["/project/value.js"]}}"# }
+
+test "a deny on the absolute alias overrides relative allow and saved permission" {
+  let policy = ToolPolicy {
+    root: "/project",
+    rules: r#"[{"action":"*","resource":"*","effect":"allow"},{"action":"read","resource":"/project/value.js","effect":"deny"}]"#,
+    saved: r#"[{"action":"read","resource":"*"}]"#,
+  }
+  let service = Service.new()
+  assert !tool_allows(read_call(), file_options(), policy)?
+  let result = service.assert_tool("per_0", read_call(), file_options(), policy)?
+  assert result is .Some(exit) && exit.contains("Permission.BlockedError")
+  assert service.events.is_empty()
+}
+
+test "the save offer alone never approves this or a later read" {
+  let policy = ToolPolicy { root: "/project", rules: "[]" }
+  let service = Service.new()
+  assert service.assert_tool("per_0", read_call(), file_options(), policy)?.is_none()
+  assert service.events[0] == r#"{"publish":[{"type":"permission.asked","durability":"ephemeral"},{"id":"per_0","sessionID":"ses_reference","action":"read","resources":["value.js"],"save":["*"],"source":{"type":"tool","messageID":"msg_0","id":"call_0"}}]}"#
+  let invalid = try service.reply(r#"{"requestID":"per_0","reply":"always"}"#)
+  assert invalid.is_err() && service.settled.is_empty()
+  assert service.reply(r#"{"requestID":"per_0","reply":"once"}"#)? == r#"{"_id":"Exit","_tag":"Success"}"#
+  assert !tool_allows(read_call(), file_options(), policy)?
+}
+
+test "malformed saves, previews and aliases fail before evaluation even under allow" {
+  let policy = ToolPolicy { root: "/project", rules: r#"[{"action":"*","resource":"*","effect":"allow"}]"# }
+  let service = Service.new()
+  let raw = read_call()
+  for input in [
+    raw.replace("read", "bash"), raw.replace("value.js", "../value.js"),
+    raw.replace(r#"["*"]"#, "[]"), raw.replace(r#"["*"]"#, r#"["*","other"]"#),
+    raw.replace(r#""sessionID""#, r#""metadata":{"required":true},"sessionID""#),
+    raw.replace(r#""action""#, r#""action":"edit","action""#),
+  ] {
+    let result = try service.assert_tool("per_0", input, file_options(), policy)
+    assert result.is_err()
+  }
+  for options in ["{}", file_options().replace("project", "elsewhere"),
+      file_options().replace("value.js", "other.js"), file_options().replace("[", r#"["x","#)] {
+    let result = try tool_allows(raw, options, policy)
+    assert result.is_err()
+  }
+  assert service.events.is_empty() && service.settled.is_empty()
+}
+
+test "configured rules use last match across both candidates and outrank saved rules" {
+  let policy = ToolPolicy {
+    root: "/project",
+    rules: r#"[{"action":"read","resource":"/project/value.js","effect":"deny"},{"action":"read","resource":"value.js","effect":"allow"}]"#,
+  }
+  assert tool_allows(read_call(), file_options(), policy)?
+  policy.rules = "[]"
+  policy.saved = r#"[{"action":"edit","resource":"*"}]"#
+  assert !tool_allows(read_call(), file_options(), policy)?
+  policy.saved = r#"[{"action":"read","resource":"*"}]"#
+  assert tool_allows(read_call(), file_options(), policy)?
+}
+
+layer SaveFailure: Saved {
+  fn add(input: str) fails { Unsupported } { fail Unsupported {} }
+}
+
+test "failed save cannot resume the assertion" {
+  provide { SaveFailure } {
+    let policy = ToolPolicy { root: "/project", rules: "[]" }
+    let service = Service.new()
+    assert service.assert_tool("per_0", read_call(), file_options(), policy)?.is_none()
+    let result = try service.reply_saved(r#"{"requestID":"per_0","reply":"always"}"#, "global")
+    assert result.is_err() && service.settled.is_empty()
+  }
+}
+
+test "a preview cannot change the authorized target or carry managed metadata" {
+  let policy = ToolPolicy { root: "/project", rules: r#"[{"action":"*","resource":"*","effect":"allow"}]"# }
+  let edit = read_call().replace("read", "edit")
+  let preview = r#""metadata":{"files":[{"file":"other.js","patch":"Index: other.js\n","status":"modified","additions":1,"deletions":1}]},"sessionID""#
+  let raw = edit.replace(r#""sessionID""#, preview)
+  let service = Service.new()
+  let wrong = try service.assert_tool("per_1", raw, file_options(), policy)
+  let marked = raw.replace("other.js", "value.js").replace(r#""files""#, r#""required":true,"files""#)
+  let unknown = try service.assert_tool("per_1", marked, file_options(), policy)
+  assert wrong.is_err() && unknown.is_err()
+  assert service.events.is_empty()
+}
+
+test "always refuses concurrent pending requests without publishing or settling" {
+  provide { SaveFailure } {
+    let policy = ToolPolicy { root: "/project", rules: "[]" }
+    let service = Service.new()
+    assert service.assert_tool("per_0", read_call(), file_options(), policy)?.is_none()
+    assert service.assert_tool("per_1", read_call(), file_options(), policy)?.is_none()
+    let result = try service.reply_saved(r#"{"requestID":"per_0","reply":"always"}"#, "global")
+    assert result.is_err() && service.events.len() == 2 && service.settled.is_empty()
+  }
+}

@@ -1,0 +1,38 @@
+namespace runner
+
+fn emit(value: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str("$value\n"))?
+}
+
+pub fn main() fails { std.json.Bad, std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let buffer = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut buffer)? > 0 {}
+        let state = runner.retry.make()
+        for line in buffer.to_str()?.lines() {
+            if line.is_empty() { continue }
+            let bytes = std.bytes.of_str(line)
+            let c = std.json.Cursor.new(bytes)
+            let reset = c.field("reset")?.as_bool()?
+            if reset { state = runner.retry.make() }
+            let p = runner.retry.policy(mut state, line)?
+            let event = runner.retry.event(p, line)?
+            if !event.is_empty() { emit(event)? }
+            let hook = if c.get_field("hook")? is .Some(h) {
+                std.text.from_utf8_slice(h.raw()?)?
+            } else { "" }
+            let decision = runner.retry.finish(p, hook)
+            if reset && runner.retry.decide(line) != decision { emit("fresh decision mismatch")? }
+            emit(decision)?
+            let result = std.bytes.of_str(decision)
+            if std.json.Cursor.new(result).field("retry")?.as_bool()? {
+                let now = c.field("now")?.as_u64()?
+                let schedule = runner.retry.wait(line, decision, now)?
+                emit(std.json.encode(schedule.kind))?
+                emit(schedule.payload)?
+                let sleep = runner.retry.remaining(schedule, now + c.field("elapsed")?.as_u64()?)
+                emit("$sleep")?
+            }
+        }
+    }
+}

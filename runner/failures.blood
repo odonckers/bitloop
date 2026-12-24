@@ -1,0 +1,71 @@
+namespace runner
+
+// Only the AIError cases covered by the deterministic step probes.
+// The retry policy belongs to input.retry. This code consumes its decision.
+priv struct FailureState {
+    error: str = ""
+    cause: str = ""
+    recovery: str = ""
+    retry: str = ""
+}
+
+priv fn retry_outcome(state: FailureState, fresh: bool) -> str {
+    let extra = if fresh { ",\"freshAssistant\":true" } else { "" }
+    "{\"error\":${state.error},\"decision\":${state.retry}$extra,\"_tag\":\"Retry\"}"
+}
+
+priv fn failure_state(s: Step, tape: std.json.Cursor, mut policy: runner.retry.Policy) -> FailureState fails { std.json.Bad, Unsupported } {
+    let state = FailureState {}
+    if tape.bool_or("streamInterrupted", false)? || s.defect != "" { return state }
+    let eligible = true
+    let proposed = true
+    let cause = ""
+    if tape.opt_field("streamFailure")? is .Some(error) {
+        if error.str_or("_tag", "")? != "AI.Error" { fail Unsupported { reason: "stream cause" } }
+        let reason = error.field("reason")?
+        let tag = reason.field("_tag")?.as_str()?
+        if !s.output_started {
+            if (tag == "MediaLimit" || tag == "PayloadTooLarge") && tape.bool_or("recoverMedia", false)? {
+                return FailureState { recovery: r#"{"_tag":"TrimMedia"}"# }
+            }
+            if (tag == "ContextOverflow" || tag == "PayloadTooLarge") && tape.bool_or("recoverOverflow", false)? {
+                return FailureState { recovery: r#"{"_tag":"Compacted"}"# }
+            }
+            let recovery = reason.str_or("recovery", "")?
+            if tag == "Network" && tape.bool_or("recoverContinuation", false)? && (recovery == "retry-full" || recovery == "rotate-and-retry-full") {
+                return FailureState { recovery: r#"{"_tag":"RecoverFull"}"# }
+            }
+        }
+        eligible = tag != "ContextOverflow" && tag != "PayloadTooLarge" && tag != "MediaLimit"
+        state.cause = compact(error)?
+        // step.ts:303-309 suppresses llmError after a publisher failure.
+        if s.provider_failed { return state }
+        let classified = runner.errors.classify(state.cause) ?? { fail Unsupported { reason: "provider classification" } }
+        let interrupted_read = (tag == "Network" || tag == "Timeout") && reason.str_or("operation", "")? == "read"
+        let incomplete = tag == "Provider" && reason.str_or("problem", "")? == "incomplete-stream"
+        proposed = classified.retryable || (s.output_started && (interrupted_read || incomplete))
+        state.error = classified.error.clone()
+        cause = state.cause.clone()
+    } else if s.finish == "unknown" {
+        state.error = session_error("provider.invalid-output", "The provider response ended with an unknown finish reason.")
+        cause = r#"{"reason":{"_tag":"Provider","problem":"incomplete-stream"}}"#
+    } else if s.finish == "content-filter" {
+        state.error = s.failure.clone()
+        cause = r#"{"reason":{"_tag":"ContentFilter"}}"#
+        proposed = false
+    }
+    if eligible && state.error != "" {
+        if tape.opt_field("retryPolicy")? is .Some(options) {
+            if tape.opt_field("retry")?.is_some() { fail Unsupported { reason: "ambiguous retry callback" } }
+            let random = compact(options.field("random")?)?
+            let now = options.u64_or("now", s.started)?
+            let callback = "{\"cause\":$cause,\"retry\":$proposed,\"random\":$random,\"now\":$now}"
+            let proposal = runner.retry.policy(mut policy, callback)?
+            let decision = runner.retry.finish(proposal, optional(options, "hook", "")?)
+            if std.json.Cursor.new(decision).field("retry")?.as_bool()? { state.retry = move decision }
+        } else if tape.opt_field("retry")? is .Some(decision) {
+            if decision.field("retry")?.as_bool()? { state.retry = compact(decision)? }
+        }
+    }
+    move state
+}

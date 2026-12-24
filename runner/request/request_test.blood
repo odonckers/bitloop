@@ -1,0 +1,79 @@
+namespace runner.request
+
+test "unwraps a plugin's interaction failure without replacing the interaction" {
+  let input = r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Fail","error":{"_tag":"Tool.Error","message":"oops","error":{"_tag":"QuestionTool.CancelledError"}}}]}}"#
+  assert executeTool(input)? == r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Fail","error":{"_tag":"QuestionTool.CancelledError"}}]}}"#
+}
+
+test "preserves instruction order and the agent override" {
+  let sources = r#"[{"key":"first","text":"A"},{"key":"second","text":"B"}]"#
+  assert baseSystem("override", "[]", sources)? == r#"[{"type":"text","text":"override"},{"type":"text","text":"A\n\nB","metadata":{"experimental":{"instructions":[{"key":"first","text":"A"},{"key":"second","text":"B"}]}}}]"#
+}
+
+test "does not interpret unknown request kinds or a malformed tool snapshot" {
+  assert (prepare("chat", "{}") ?? "") == ""
+  assert (toolRequest("{}", "[]") ?? "") == ""
+}
+
+test "refuses a call absent from the advertised definitions" {
+  let call = r#"{"sessionID":"ses_reference","agent":"build","messageID":"msg_read","call":{"type":"tool-call","id":"call_read","name":"read","input":{"filePath":"value.js"}}}"#
+  assert (toolRequest(call, "[]") ?? "") == ""
+  let tools = r#"[{"type":"tool","name":"read","description":"","inputSchema":{"type":"object"}}]"#
+  assert toolRequest(call, tools)?.ends_with(r#","definitions":[["read",{"type":"tool","name":"read","description":"","inputSchema":{"type":"object"}}]]}"#)
+}
+
+test "keeps plain tool failures and rejects unknown defects and non-text results" {
+  let plain = r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Fail","error":{"_tag":"Tool.Error","message":"oops"}}]}}"#
+  assert executeTool(plain)? == plain
+  let defect = r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Die","defect":{"_tag":"unknown"}}]}}"#
+  assert (executeTool(defect) ?? "") == ""
+  let file = r#"{"_id":"Exit","_tag":"Success","value":{"content":[{"type":"file"}]}}"#
+  assert (executeTool(file) ?? "") == ""
+}
+
+test "refuses extra fields, duplicate keys and trailing values" {
+  assert (baseSystem("", "[]", r#"[{"key":"a","text":"b","extra":1}]"#) ?? "") == ""
+  assert (baseSystem("", "[]", r#"[{"key":"a","text":"b","text":"c"}]"#) ?? "") == ""
+  assert (baseSystem("", "[]", "[][]") ?? "") == ""
+}
+
+test "native read retains the page and truncation metadata" {
+  let exit = r#"{"_id":"Exit","_tag":"Success","value":{"output":{"type":"text","offset":2,"next":3,"content":"two"},"content":[{"type":"text","text":"Read file lines.txt, lines 2-2\n2: two\n[Output truncated. Continue reading with offset: 3]"}],"metadata":{"truncated":true}}}"#
+  assert executeTool(exit)? == exit
+}
+
+test "correction feedback stays a tool failure" {
+  let exit = r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Fail","error":{"_tag":"Tool.Error","message":"keep it","error":{"_tag":"Permission.CorrectedError","feedback":"keep it"}}}]}}"#
+  assert executeTool(exit)? == exit
+}
+
+test "a declined edit becomes an interaction failure" {
+  let exit = r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Die","defect":{"_tag":"Permission.DeclinedError"}}]}}"#
+  assert executeTool(exit)? == r#"{"_id":"Exit","_tag":"Failure","cause":{"_id":"Cause","reasons":[{"_tag":"Fail","error":{"_tag":"Permission.DeclinedError"}}]}}"#
+}
+
+test "file snapshot preserves outputSchema and refuses an unadvertised edit" {
+  let call = r#"{"sessionID":"ses_reference","agent":"build","messageID":"msg_edit","call":{"type":"tool-call","id":"call_edit","name":"edit","input":{"path":"value.js","oldString":"1","newString":"2"}}}"#
+  let edit = fileDefinition("edit")?
+  let read = fileDefinition("read")?
+  assert toolRequest(call, "[$edit,$read]")?.ends_with("[\"edit\",$edit],[\"read\",$read]]}")
+  assert (toolRequest(call, "[$read]") ?? "") == ""
+  assert (toolRequest(call, "[$edit,$edit]") ?? "") == ""
+  assert (fileDefinition("execute") ?? "") == ""
+  assert (fileDefinition("shell") ?? "") == ""
+}
+
+test "native definitions cannot be relabeled or silently change their schema" {
+  let edit = fileDefinition("edit")?
+  let changed = edit.replace("oldString", "old")
+  assert (baseSystem("", "[$changed]", "[]") ?? "") == ""
+  let relabeled = edit.replace(r#""name":"edit""#, r#""name":"execute""#)
+  assert (baseSystem("", "[$relabeled]", "[]") ?? "") == ""
+}
+
+test "native result validation rejects media, invalid pages and non-object metadata" {
+  let page = r#"{"_id":"Exit","_tag":"Success","value":{"output":{"type":"text","offset":1,"content":"x"},"content":[{"type":"text","text":"x"}],"metadata":{}}}"#
+  assert (executeTool(page.replace("text", "media")) ?? "") == ""
+  assert (executeTool(page.replace("1", "0")) ?? "") == ""
+  assert (executeTool(page.replace("{}", "false")) ?? "") == ""
+}
