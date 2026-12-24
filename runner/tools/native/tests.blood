@@ -1,0 +1,21 @@
+namespace runner.tools.native
+
+layer WrongID: Host {
+  fn request_id() -> str { "per_read" }
+  fn publish(event: str) { assert event.contains("permission.asked") }
+  fn wait(id: str) -> Option<str> {
+    .Some(r#"{"requestID":"per_other","reply":"once"}"#)
+  }
+}
+
+test "an unrelated reply cannot grant access" {
+  provide { WrongID } {
+    let policy = runner.permission.ToolPolicy { root: "/project", rules: "[]" }
+    let input = r#"{"action":"read","resources":["value.js"],"save":["*"],"sessionID":"ses_reference","agent":"build","source":{"type":"tool","messageID":"msg_1","id":"call_1"}}"#
+    let result = try { settle("per_read", input, r#"{"aliases":{"value.js":["/project/value.js"]}}"#, policy)? } catch {
+      runner.tools.Unsupported { reason } => reason
+      _ => ?
+    }
+    assert result == "unmatched permission settlement"
+  }
+}
