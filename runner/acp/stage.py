@@ -1,6 +1,6 @@
-"""Stage an isolated Blood workspace from immutable Heme artifacts."""
-from pathlib import Path
+"""Stage immutable inputs separately from the oracle and the test worker."""
 import json
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -8,11 +8,12 @@ import sys
 here = Path(__file__).resolve().parent
 root = here.parents[1]
 work = Path(sys.argv[1]).resolve()
-work.mkdir()
-runner = "bc9b852e4f0e2d9ab91dc7303ad7bb7feb65dee2"
+work.mkdir(mode=0o700)
+runner = "df0d08de5ab56141bf4311ef41b9904bd2d1bf16"
 reference = "5b75f284d622fc70b12a3e6889317ff896b01575"
-for pin, path in [(runner, "runner"), (reference, "compatibility/opencode")]:
-    data = subprocess.check_output(["git", "archive", pin, path], cwd=root)
+for pin, paths in [(runner, ["runner", ":(exclude)runner/acp"]),
+                   (reference, ["compatibility/opencode"])]:
+    data = subprocess.check_output(["git", "archive", pin, *paths], cwd=root)
     subprocess.run(["tar", "xf", "-"], cwd=work, input=data, check=True)
 (work / "workspace.blood").write_text('Workspace { members: ["runner", "acp"] }\n')
 adapter = work / "acp"
@@ -20,21 +21,17 @@ adapter.mkdir()
 for path in here.glob("*.blood"):
     shutil.copyfile(path, adapter / path.name)
 
-tape = json.loads((work / "compatibility/opencode/read/input.json").read_bytes())
-prompt = tape["messages"][0]["content"][0]["text"]
-request = tape.pop("decision")["id"]
-del tape["toolResult"]
-events = tape.pop("events")
-compact = json.dumps(tape, separators=(",", ":"))
-def raw(value):
-    assert '"#' not in value
-    return 'r#"' + value + '"#'
-
-with (adapter / "fixture.blood").open("w") as out:
-    print("namespace runner.acp", file=out)
-    for name, value in [("fixture", compact), ("fixture_prompt", prompt), ("request_id", request)]:
-        print('fn ' + name + '() -> str { r#"' + value + '"# }', file=out)
-    print("fn recorded_events() -> Vec<str> { [", file=out)
-    for event in events:
-        print("  " + raw(json.dumps(event, separators=(",", ":"))) + ",", file=out)
-    print("] }", file=out)
+# Only model stimuli and the corresponding fixture permission IDs cross here.
+reference_dir = work / "compatibility/opencode"
+stimuli = []
+requests = {}
+for name in ("read", "edit", "test", "stop"):
+    tape = json.loads((reference_dir / name / "input.json").read_bytes())
+    stimuli.append(tape["events"])
+    for event in tape["events"]:
+        if event["type"] == "tool-call":
+            requests[event["id"]] = tape["decision"]["id"]
+(work / "events.json").write_text(json.dumps(stimuli, separators=(",", ":")))
+(work / "ids.json").write_text(json.dumps(requests, separators=(",", ":")))
+for name in ("model.mjs", "effect.mjs"):
+    shutil.copyfile(here / name, work / name)
