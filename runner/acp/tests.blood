@@ -22,5 +22,5 @@ test "ambiguous ACP replies cannot approve" {
 
 test "an arbitrary first block cannot change the recorded request" {
   let input = r#"{"prompt":[{"type":"text","text":"extra"},{"type":"text","text":"hello"}]}"#
-  assert !matches_prompt(std.json.Cursor.new(input), "hello")?
+  assert prompt_text(std.json.Cursor.new(input))? == ""
 }

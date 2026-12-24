@@ -92,52 +92,79 @@ def exercise(root, env, address, action):
                 assert event["type"] != "turn_settled", event
             else:
                 raise AssertionError(frame)
-        request, turn, details = pending
-        assert details["summary"] == "value.js", details
-        assert [option["id"] for option in details["options"]] == ["once", "reject"]
-        answer = dict(type="answer_request", request=request, answer=dict(kind="choose", option="once"))
-        if action == "loss":
-            lose_worker(project)
-        elif action == "cancel":
-            command(sock, thread, dict(type="interrupt", turn=turn), 2)
-        else:
-            answer["answer"]["option"] = action
-            command(sock, thread, answer, 2)
-
         events = []
-        accepted = action == "loss"
+        requests = []
+        waiting = {}
+        next_id = 2
+        titles = ["value.js", "value.js", "bun test.js"]
         settled = False
-        while not settled or not accepted:
+
+        def submit(cmd, expected):
+            nonlocal next_id
+            command(sock, thread, cmd, next_id)
+            waiting[next_id] = expected
+            next_id += 1
+
+        def choose(request_id, option):
+            return dict(type="answer_request", request=request_id, answer=dict(kind="choose", option=option))
+
+        while not settled or waiting:
+            if pending:
+                request, turn, details = pending
+                pending = None
+                stage = len(requests)
+                assert details["summary"] == titles[stage], details
+                assert [option["id"] for option in details["options"]] == ["once", "reject"]
+                assert request not in requests
+                requests.append(request)
+                if stage:
+                    submit(choose(requests[stage - 1], "reject"), "rejected")
+                if stage == 1 and action == "loss":
+                    lose_worker(project)
+                elif stage == 1 and action == "cancel":
+                    submit(dict(type="interrupt", turn=turn), "accepted")
+                else:
+                    reject = action == ["read", "edit", "test"][stage]
+                    submit(choose(request, "reject" if reject else "once"), "accepted")
             frame = receive(sock)
             if frame["type"] == "response":
-                assert frame["body"]["result"] == "accepted", frame
-                accepted = True
+                assert frame["body"]["result"] == waiting.pop(frame["id"]), frame
             elif frame["type"] == "event":
                 assert frame["previous"] == sequence
                 sequence = frame["sequence"]
                 event = frame["body"]["event"]
                 events.append(event)
-                settled = event["type"] == "turn_settled"
+                if event["type"] == "request_opened":
+                    pending = event["request"], event["turn"], event["details"]
+                if event["type"] == "turn_settled":
+                    settled = True
             else:
                 raise AssertionError(frame)
-        resolution, = [e["resolution"] for e in events if e["type"] == "request_resolved"]
+        resolutions = [e for e in events if e["type"] == "request_resolved"]
+        assert [e["request"] for e in resolutions] == requests
+        assert len(requests) == {"once": 3, "read": 1, "edit": 2, "test": 3, "cancel": 2, "loss": 2}[action]
         outcome, = [e["outcome"]["kind"] for e in events if e["type"] == "turn_finishing"]
-        assert outcome == {"once": "completed", "reject": "interrupted",
-                           "cancel": "interrupted", "loss": "failed"}[action], events
-        if action in ("once", "reject"):
-            assert resolution == dict(kind="answered", answer=answer["answer"]), resolution
-        else:
-            assert resolution["kind"] == "expired", resolution
-        tools = [e["outcome"].get("result", {}) for e in events if e["type"] == "item_closed"]
+        expected = {"once": "completed", "loss": "failed"}.get(action, "interrupted")
+        assert outcome == expected, events
+        for index, event in enumerate(resolutions):
+            resolution = event["resolution"]
+            if index == 1 and action in ("cancel", "loss"):
+                assert resolution["kind"] == "expired", resolution
+            else:
+                reject = action == ["read", "edit", "test"][index]
+                option = "reject" if reject else "once"
+                assert resolution == dict(kind="answered", answer=dict(kind="choose", option=option)), resolution
+        closed = [e["outcome"] for e in events if e["type"] == "item_closed"]
+        successes = [item for item in closed if item["status"] == "completed" and not item.get("result", {}).get("is_error")]
+        assert len(successes) == len(requests) - int(action != "once"), events
         if action == "once":
-            assert tools == [dict(kind="tool", output={}, is_error=False)], events
-        else:
-            assert not any(t.get("is_error") is False for t in tools), events
-        answer["answer"]["option"] = "reject" if action == "once" else "once"
-        command(sock, thread, answer, 3)
+            usage, = [e["usage"] for e in events if e["type"] == "usage_recorded"]
+            assert usage == dict(input_tokens=40, cache_read_tokens=12, cache_write_tokens=8, output_tokens=16), usage
+            assert "Tests passed." in json.dumps(events)
+        submit(choose(requests[-1], "reject" if action == "once" else "once"), "rejected")
         late = receive(sock)
-        assert late["id"] == 3 and late["body"]["result"] == "rejected", late
-        print(action, resolution["kind"], outcome, "late answer rejected")
+        assert late["body"]["result"] == waiting.pop(late["id"]), late
+        print(action, len(requests), "requests", outcome, "late answers rejected")
 
 
 @contextmanager
@@ -175,7 +202,7 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
         + json.dumps(str(worker)) + "\n")
     address = root / "RUNTIME_DIR/botd/server.sock"
     with serve(root, env, address):
-        for case in ("once", "reject", "cancel", "loss"):
+        for case in ("once", "read", "edit", "test", "cancel", "loss"):
             exercise(root, env, address, case)
 
     # Reopen the same disposable store with the released botd-loop harness.
