@@ -37,29 +37,32 @@ fn wait_for_reply(mut reader: Reader, p: Projection) -> Decision needs { std.sys
   decision(line, p.pending)?
 }
 
-fn matches_prompt(params: std.json.Cursor, prompt: str) -> bool fails { std.json.Bad } {
+fn prompt_text(params: std.json.Cursor) -> str fails { std.json.Bad } {
   let blocks = params.field("prompt")?
-  let .Some(block) = blocks.next_elem()? else { return false }
-  if block.field("type")?.as_str()? != "text" { return false }
+  let .Some(block) = blocks.next_elem()? else { return "" }
+  if block.field("type")?.as_str()? != "text" { return "" }
   let text = block.field("text")?.as_str()?
-  let .Some(user) = blocks.next_elem()? else { return text == prompt }
+  let .Some(user) = blocks.next_elem()? else { return text }
   // botd 7be73dd plain-session skill block. Never discard arbitrary leading text.
   let skill: [u8; 32] = [247, 104, 148, 3, 155, 83, 30, 249, 65, 161, 186, 107, 21, 95, 53, 36, 207, 103, 188, 14, 60, 62, 168, 138, 5, 187, 241, 143, 28, 112, 63, 78]
   let digest = std.crypto.sha256(text)
   for i in 0..32 {
-    if digest[i] != skill[i] { return false }
+    if digest[i] != skill[i] { return "" }
   }
-  user.field("type")?.as_str()? == "text" && user.field("text")?.as_str()? == prompt && blocks.next_elem()?.is_none()
+  if user.field("type")?.as_str()? != "text" { return "" }
+  let body = user.field("text")?.as_str()?
+  if blocks.next_elem()?.is_some() { return "" }
+  body
 }
 
 enum Phase { Start, Initialized, Open, Done }
 
-/// Serve botd's ACP v1 profile probe or a single recorded TestLLM attempt.
-pub fn main() needs { std.sys.Stdio }
-    fails { std.sys.IoError, std.Malformed, Invalid, std.json.Bad, runner.Unsupported } {
+/// Serve botd's ACP v1 profile probe or a complete TestLLM session.
+pub fn main() needs { std.sys.Stdio, std.sys.Process }
+    fails { std.sys.IoError, std.Malformed, Invalid, std.json.Bad, runner.Unsupported, runner.outer.InvalidRecording } {
   let reader = Reader {}
   let phase = Phase.Start
-  let session = std.json.Cursor.new(fixture()).field("sessionID")?.as_str()?
+  let session = "ses_runner_test"
   let cwd = ""
   while reader.next()? is .Some(line) {
     check_frame(line)?
@@ -78,9 +81,11 @@ pub fn main() needs { std.sys.Stdio }
       respond(id, "{\"sessionId\":$sid}")?
       phase = .Open
     } else if method == "session/prompt" && phase is .Open &&
-        params.field("sessionId")?.as_str()? == session && matches_prompt(params, fixture_prompt())? {
+        params.field("sessionId")?.as_str()? == session {
+      let prompt = prompt_text(params)?
+      if prompt != fixture_prompt() { unsupported(id)?; continue }
       let projection = Projection { session: session.clone(), cwd: cwd.clone() }
-      run_step(mut reader, mut projection, id)?
+      run_session(mut reader, mut projection, id, prompt)?
       phase = .Done
     } else {
       unsupported(id)?
