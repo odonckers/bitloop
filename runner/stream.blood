@@ -3,7 +3,7 @@ namespace runner
 // One serial consumer at SessionStep's AI.Service boundary. The host owns
 // transport, correlation, cancellation delivery and all actual effects.
 @derive(Copy)
-priv enum Phase { Replay, Reading, Waiting, Allowed, Declined, Closed }
+priv enum Phase { Replay, Reading, Waiting, Executing, Allowed, Declined, Closed }
 
 pub struct Stream {
     priv step: Step
@@ -89,7 +89,7 @@ pub fn finish(mut stream: Stream, exit: str, mut policy: runner.retry.Policy) ->
     }
     let end = std.json.Cursor.new(exit)
     let interrupt = end.bool_or("streamInterrupted", false)?
-    if stream.phase is .Waiting && !interrupt { fail Unsupported { reason: "permission pending" } }
+    if (stream.phase is .Waiting || stream.phase is .Executing) && !interrupt { fail Unsupported { reason: "permission pending" } }
     if end.opt_field("streamFailure")?.is_some() && (interrupt || !(stream.phase is .Reading)) {
         fail Unsupported { reason: "conflicting provider exit" }
     }

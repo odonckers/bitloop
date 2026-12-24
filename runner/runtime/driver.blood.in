@@ -1,0 +1,98 @@
+namespace runner.runtime
+
+priv fn line() -> str needs { std.sys.Stdio } fails { runner.Unsupported } {
+  let bytes = std.bytes.Bytes.new()
+  while bytes.len() < 1048576 {
+    let n = std.sys.Stdio.read_in_max(mut bytes, 1) ?? fail runner.Unsupported { reason: "input" }
+    if n == 0 { break }
+    if bytes.view_of()[bytes.len()-1] == 10 {
+      let value = bytes.into_str() ?? fail runner.Unsupported { reason: "encoding" }
+      return value[..value.len()-1].clone()
+    }
+  }
+  fail runner.Unsupported { reason: "truncated input" }
+}
+
+priv fn send(row: str) needs { std.sys.Stdio } fails { runner.Unsupported } {
+  std.sys.Stdio.write_out("$row\n") ?? fail runner.Unsupported { reason: "output" }
+}
+
+layer Bus: runner.provider.Publications needs { std.sys.Stdio } {
+  fn publish(row: runner.Publication) fails { runner.Unsupported } {
+    let kind = row.kind
+    let definition = "{\"type\":\"$kind\",\"durability\":"
+    if kind == "session.usage.updated" || kind == "session.text.delta" || kind == "session.reasoning.delta" {
+      definition.push("\"ephemeral\"}")
+    } else {
+      let second = kind == "session.instructions.updated" || kind == "session.tool.success" || kind == "session.tool.failed"
+      let version: u64 = if second { 2 } else { 1 }
+      definition.push("\"durable\",\"durable\":{\"aggregate\":\"sessionID\",\"version\":$version}}")
+    }
+    send("{\"publish\":[$definition,${row.data}]}")?
+  }
+}
+
+layer Source: runner.provider.AI needs { std.sys.Stdio } {
+  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 fails { runner.Unsupported } {
+    assert (options ?? "") == "{}" && context.is_none()
+    send("{\"request\":$request}")?
+    0
+  }
+  fn pull(mut handle: u64) -> runner.provider.Read fails { runner.Unsupported } {
+    let item = line()?
+    if item == "" { return .Eof }
+    if item.starts_with("{\"reason\":") { return .Failed(move item) }
+    .Event(move item)
+  }
+  fn close(handle: u64) {}
+}
+
+priv fn fixture(snapshot: str, input: str) -> Execution needs { std.sys.Stdio }
+    fails { std.json.Bad, std.Malformed, runner.Unsupported, runner.permission.Unsupported } {
+  let tape = std.json.Cursor.new(input)
+  let doc = std.json.Cursor.new(snapshot)
+  let call = doc.field("call")?
+  let args = call.field("input")?
+  let key = if args.get_field("filePath")?.is_some() { "filePath" } else { "command" }
+  let resource = raw(args.field(key)?)?
+  let decision = tape.field("decision")?
+  let id = raw(decision.field("id")?)?
+  let reply = raw(decision.field("reply")?)?
+  let source = "{\"type\":\"tool\",\"messageID\":${raw(doc.field("messageID")?)?},\"id\":${raw(call.field("id")?)?}}"
+  let request = "{\"id\":$id,\"sessionID\":${raw(doc.field("sessionID")?)?},\"agent\":${raw(doc.field("agent")?)?},\"action\":${raw(call.field("name")?)?},\"resources\":[$resource],\"source\":$source}"
+  let service = runner.permission.Service.new()
+  let rules = r#"[{"action":"*","resource":"*","effect":"ask"}]"#
+  assert service.assert_permission(request, rules)?.is_none()
+  send(service.events[0])?
+  service.reply("{\"requestID\":$id,\"reply\":$reply}")?
+  send(service.events[1])?
+  let settlement = service.settled[0].exit
+  let exit = if settlement == r#"{"_id":"Exit","_tag":"Success"}"# {
+    let result = raw(tape.field("toolResult")?)?
+    "{\"_id\":\"Exit\",\"_tag\":\"Success\",\"value\":$result}"
+  } else { settlement.clone() }
+  .Snapshot { exit, owner: tape.u64_or("owner", 0)?, interruptor: tape.opt_u64("interruptor")? }
+}
+
+layer Replay: Host needs { std.sys.Stdio, std.sys.Env } {
+  fn load(step: u64) -> Loaded { Loaded { settings: std.os.args()[0].clone() } }
+  fn messageID() -> str fails { runner.Unsupported } { line()? }
+  fn now() -> u64 { 0 }
+  fn random() -> f64 { 0.5 }
+  fn sleep(milliseconds: u64) fails { runner.Unsupported } { send("{\"sleep\":$milliseconds}")? }
+  fn snapshotReady() -> bool { false }
+  fn execute(request: str) -> Execution fails { runner.Unsupported } {
+    fixture(request, line()?) ?? fail runner.Unsupported { reason: "tool fixture" }
+  }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env }
+    fails { runner.Unsupported, runner.request.Unsupported, std.json.Bad, std.Malformed, runner.outer.InvalidRecording } {
+  provide { Source, Bus, Replay } {
+    let args = std.os.args()
+    let session = runner.outer.admit("ses_runner_test", "msg_turn_1", args[1], "1970-01-01T00:00:00.000Z", args[2])?
+    let turn = Turn { session: move session }
+    run(mut turn)?
+    send("{\"exit\":${turn.session.exit}}")?
+  }
+}

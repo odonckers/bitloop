@@ -110,10 +110,10 @@ pub fn acceptSettled(mut s: Session, tape: Tape, move result: runner.Attempt, in
   let input = std.json.Cursor.new(tape.input)
   if input.field("sessionID")?.as_str()? != s.id { fail InvalidRecording { reason: "session mismatch" } }
   let first = s.first
+  let declined = result.declined
   let decision = recordResult(mut s.replay, mut s.state, tape, move result)?
   s.waiting = false
   let end = s.replay.events.len()
-  let declined = false
   for i in first..end {
     let kind = s.replay.events[i].kind
     if kind == "permission.replied" {
@@ -164,6 +164,14 @@ pub fn acceptSettled(mut s: Session, tape: Tape, move result: runner.Attempt, in
 /// resolved settings, never messages or serialized credentials.
 pub fn nextPrimary(mut s: Session, settings: str, context: Option<u64>) -> runner.provider.Prepared
     fails { std.json.Bad, std.Malformed, InvalidRecording, runner.Unsupported, runner.request.Unsupported } {
+  primaryAttempt(mut s, settings, context, false, "")?
+}
+
+pub fn currentStep(s: Session) -> u64 { s.state.step }
+
+pub fn primaryAttempt(mut s: Session, settings: str, context: Option<u64>, last: bool, ends: str)
+    -> runner.provider.Prepared
+    fails { std.json.Bad, std.Malformed, InvalidRecording, runner.Unsupported, runner.request.Unsupported } {
   if s.waiting || !s.exit.is_empty() { fail InvalidRecording { reason: "request out of order" } }
   let config = std.json.Cursor.new(settings)
   config.skip_value()?
@@ -173,7 +181,12 @@ pub fn nextPrimary(mut s: Session, settings: str, context: Option<u64>) -> runne
     fail InvalidRecording { reason: "session mismatch" }
   }
   if doc.get_field("messages")?.is_some() { fail InvalidRecording { reason: "history is session-owned" } }
-  let input = "${settings[..settings.len()-1]},\"messages\":[${std.text.join(s.messages, ",")}]}"
+  let history = std.text.join(s.messages, ",")
+  if last {
+    let prompt = std.json.encode(lastStepPrompt(s.state.step, .Some(s.state.step), ends))
+    history.push(",{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":$prompt}]}")
+  }
+  let input = "${settings[..settings.len()-1]},\"messages\":[$history]}"
   let call = runner.provider.prepared(runner.request.primary(input)?, context)?
   s.model = jsonField(std.json.Cursor.new(call.request), "model")?
   s.first = s.replay.events.len()

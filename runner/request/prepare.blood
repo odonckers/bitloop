@@ -154,7 +154,7 @@ priv fn buildRequest(kind: str, input: str, host: bool) -> str fails { std.json.
     fields(snapshot, ["definitions"])?
     tools = raw(snapshot.field("definitions")?)?
   }
-  let defs = definitions(document(tools)?)?
+  let defs = snapshotDefinitions(document(tools)?, host)?
   let tokens = outputLimit(kind, model.field("limit")?, data)?
   let event = "{\"sessionID\":$id,\"model\":${raw(model.field("ref")?)?},\"system\":${raw(system)?},\"messages\":${raw(messages)?}"
   let request = "{\"model\":${raw(model.field("model")?)?},\"system\":${raw(system)?},\"messages\":${history(messages)?}"

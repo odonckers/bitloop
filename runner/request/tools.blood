@@ -7,16 +7,24 @@ struct Definitions {
 }
 
 priv fn definitions(input: std.json.Cursor) -> Definitions fails { std.json.Bad, Unsupported } {
+  snapshotDefinitions(input, false)?
+}
+
+fn snapshotDefinitions(input: std.json.Cursor, host: bool) -> Definitions fails { std.json.Bad, Unsupported } {
   let items = input
   let names = Vec.new<str>()
   let event = Vec.new<str>()
   let entries = Vec.new<str>()
   while true {
     let .Some(tool) = items.next_elem()? else { break }
-    fields(tool, ["type", "name", "description", "inputSchema", "outputSchema"])?
+    if host {
+      fields(tool, ["type", "name", "description", "inputSchema", "outputSchema", "freeform"])?
+    } else {
+      fields(tool, ["type", "name", "description", "inputSchema", "outputSchema"])?
+    }
     require(string(tool, "type")? == "tool", "tool definition")?
     let name = string(tool, "name")?
-    if tool.get_field("outputSchema")?.is_some() {
+    if !host && tool.get_field("outputSchema")?.is_some() {
       require(raw(tool)? == fileDefinition(name)?, "unqualified native definition")?
     }
     require(!name.is_empty() && !names.contains(name), "unique tool name")?
@@ -34,6 +42,14 @@ priv fn definitions(input: std.json.Cursor) -> Definitions fails { std.json.Bad,
 
 /// Snapshot.execute input with the definition Map carried as ordered entries.
 pub fn toolRequest(call: str, tools: str) -> str fails { std.json.Bad, Unsupported } {
+  snapshotRequest(call, tools, false)?
+}
+
+pub fn primaryTool(call: str, tools: str) -> str fails { std.json.Bad, Unsupported } {
+  snapshotRequest(call, tools, true)?
+}
+
+priv fn snapshotRequest(call: str, tools: str, host: bool) -> str fails { std.json.Bad, Unsupported } {
   let args = document(call)?
   fields(args, ["sessionID", "agent", "messageID", "call"])?
   let _ = string(args, "sessionID")?
@@ -44,7 +60,7 @@ pub fn toolRequest(call: str, tools: str) -> str fails { std.json.Bad, Unsupport
   require(string(event, "type")? == "tool-call", "tool-call")?
   let _ = string(event, "id")?
   let _ = event.field("input")?
-  let defs = definitions(document(tools)?)?
+  let defs = snapshotDefinitions(document(tools)?, host)?
   require(defs.names.contains(string(event, "name")?), "advertised tool")?
   "${call[0..call.len()-1]},\"definitions\":${defs.entries}}"
 }

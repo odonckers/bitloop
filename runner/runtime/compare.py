@@ -1,0 +1,90 @@
+"""Run the fork twice, using the second run only for independent host observations."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "outer"))
+from session_compare import FORK, TURNS, export, extra_case, output, probe
+
+
+def compact(data):
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def drive(binary, oracle, observed, flow, names):
+    obs = json.loads((observed / f"{flow}.jsonl").read_bytes())
+    context = obs["context"]
+    model = context["model"]
+    settings = dict(session=dict(id="ses_runner_test", projectID="global"), agent="build",
+                    model=dict(model=model, ref=dict(id=model["id"], providerID=model["provider"]),
+                               capabilities=dict(tools=True, input=["text"], output=["text"]),
+                               cost=[], limit=dict(context=0, output=context["maxTokens"])),
+                    system=context["system"], tools=dict(definitions=context["tools"]))
+    tapes = [json.loads((oracle / name / "input.json").read_bytes()) for name in names]
+    text = tapes[0]["messages"][0]["content"][0]["text"]
+    lines = []
+    for index, tape in enumerate(tapes):
+        lines.append(f"msg_turn_{index+2}")
+        lines.extend(map(compact, tape["events"]))
+        lines.append("")
+        if "decision" in tape:
+            effect = dict(decision=tape["decision"])
+            if "toolResult" in tape:
+                effect.update(toolResult=tape["toolResult"])
+            else:
+                effect.update(owner=obs["owner"], interruptor=obs["interruptor"])
+            lines.append(compact(effect))
+    argv = [binary, compact(settings), text, compact(obs["delta"])]
+    result = subprocess.run(argv, input=("\n".join(lines)+"\n").encode(), stdout=subprocess.PIPE, timeout=30)
+    actual = result.stdout
+    expected = (oracle / f"{flow}.jsonl").read_bytes()
+    if actual != expected:
+        pos = next((i for i, (a,b) in enumerate(zip(actual, expected)) if a != b), min(len(actual), len(expected)))
+        raise ValueError(f"{flow} byte {pos}: {actual[pos:pos+120]!r} != {expected[pos:pos+120]!r}")
+    result.check_returncode()
+    print(f"{flow} matched {len(names)} requests, {len(actual.splitlines())} lines, {len(actual)} bytes", flush=True)
+
+
+def verify(source, work):
+    assert output(source, "git", "rev-parse", "HEAD") == FORK
+    assert not output(source, "git", "status", "--porcelain")
+    assert (source / "LICENSE").read_bytes() == (HERE.parent / "LICENSE.opencode").read_bytes()
+    os.environ.update(HOME=str(work), TMPDIR=str(work))
+    export(work, TURNS, "compatibility/opencode")
+    oracle = work / "compatibility/opencode"
+    package = work / "runner"
+    for path in HERE.parent.rglob("*.blood"):
+        if not path.is_file() or ".blood" in path.parts or "acp" in path.parts:
+            continue
+        dest = package / path.relative_to(HERE.parent)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(path, dest)
+    shutil.copy(HERE / "driver.blood.in", package / "runtime/driver.blood")
+    binary = work / "live"
+    subprocess.run(["blood", "build", "runner.runtime.main", "-o", binary], cwd=package, check=True)
+    actual = work / "fresh"
+    subprocess.run(["bash", oracle / "capture.sh", source, actual], check=True)
+    observations = work / "probe"
+    separate = work / "independent"
+    shutil.copytree(oracle, separate)
+    probe(separate, source, observations)
+    drive(binary, actual, observations, "approved", ["read", "edit", "test", "stop"])
+    drive(binary, actual, observations, "rejected", ["denied"])
+    for flow, names in [("mixed", ["read", "denied"]), ("reasoning", ["stop"])]:
+        if flow == "reasoning":
+            path = oracle / "stop/input.json"
+            tape = json.loads(path.read_bytes())
+            tape["messages"][0]["content"][0]["text"] = 'A fresh prompt\n"雪" 🌊'
+            path.write_text(compact(tape))
+        expected, observed = extra_case(oracle, source, work, flow, names)
+        drive(binary, expected, observed, flow, names)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        verify(Path(sys.argv[1]).resolve(), Path(directory))

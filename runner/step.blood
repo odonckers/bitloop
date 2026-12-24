@@ -104,7 +104,7 @@ priv fn settle(mut s: Step, tape: std.json.Cursor, phase: Phase, mut policy: run
     if declined || interrupted {
         let fiber = tape.field("fiberId")?.as_u64()?
         let failure = "{\"_id\":\"Cause\",\"reasons\":[{\"_tag\":\"Interrupt\",\"fiberId\":$fiber}]}"
-        return Attempt { events: std.mem.take(mut s.events), failure }
+        return Attempt { events: std.mem.take(mut s.events), failure, declined }
     }
     if s.defect != "" {
         return Attempt { events: std.mem.take(mut s.events), failure: r#"{"_id":"Cause","reasons":[{"_tag":"Die","defect":{}}]}"# }

@@ -36,7 +36,7 @@ pub fn consume(mut turn: Turn, settings: str, header: str, context: Option<u64>)
       std.text.from_utf8_slice(doc.field("cost")?.raw()?)? != std.text.from_utf8_slice(model.field("cost")?.raw()?)? {
     fail runner.outer.InvalidRecording { reason: "attempt settings mismatch" }
   }
-  let call = runner.outer.nextPrimary(mut turn.session, settings, context)?
+  let call = runner.outer.primaryAttempt(mut turn.session, settings, context, doc.bool_or("lastStep", false)?, doc.str_or("endsTurnTool", "")?)?
   let stream = runner.provider.start(header, call)?
   deliver(mut turn)?
   let handle = runner.provider.AI.stream(call.request, call.options, call.context)?

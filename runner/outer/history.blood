@@ -32,7 +32,12 @@ priv fn projectContinuation(mut s: Session, assistant: str, first: u64, end: u64
       }
       let text = "{\"type\":\"text\",\"value\":$value}"
       result = "{\"type\":\"tool-result\",\"id\":$call,\"name\":$name,\"result\":$text,\"providerExecuted\":false}"
-    } else if event.kind.starts_with("session.reasoning.") || event.kind == "session.tool.failed" {
+    } else if event.kind == "session.tool.failed" {
+      if call != jsonField(data, "id")? { fail InvalidRecording { reason: "tool failure mismatch" } }
+      let error = jsonField(data, "error")?
+      let failure = "{\"type\":\"error\",\"value\":{\"error\":$error,\"content\":[]}}"
+      result = "{\"type\":\"tool-result\",\"id\":$call,\"name\":$name,\"result\":$failure,\"providerExecuted\":false}"
+    } else if event.kind.starts_with("session.reasoning.") {
       fail InvalidRecording { reason: "unsupported continuation content" }
     }
   }

@@ -1,0 +1,96 @@
+namespace runner.runtime
+
+layer TestHost(cancel: bool): Host {
+  fn load(step: u64) -> Loaded {
+    let ctx: Option<u64> = if cancel { .Some(10) } else { .None }
+    Loaded { settings: settings(), context: ctx }
+  }
+  fn messageID() -> str { "msg_a" }
+  fn now() -> u64 { 0 }
+  fn random() -> f64 { 0.5 }
+  fn sleep(milliseconds: u64) { assert false }
+  fn snapshotReady() -> bool { false }
+  fn execute(request: str) -> Execution fails { runner.Unsupported } {
+    fail runner.Unsupported { reason: "no tools" }
+  }
+}
+
+test "run host chat through completion and cancellation" {
+  for cancel in [false, true] {
+    provide { TestHost(cancel), runner.provider.chat.Loopback, Sink } {
+      let turn = fresh()?
+      run(mut turn)?
+      if cancel {
+        assert turn.session.exit.contains(r#""_tag":"Interrupt","fiberId":77"#)
+      } else {
+        assert turn.session.exit.contains(r#""_tag":"Success""#)
+        let answer = false
+        for event in turn.session.replay.events {
+          if event.kind == "session.text.ended" { answer = event.data.contains("answer") }
+        }
+        assert answer
+      }
+    }
+  }
+}
+
+layer RejectEdit: runner.tools.native.Host {
+  fn request_id() -> str { "per_edit" }
+  fn publish(event: str) {
+    assert event.contains("per_edit")
+    if event.contains("permission.asked") { assert event.contains("patch") }
+  }
+  fn wait(id: str) -> Option<str> {
+    assert id == "per_edit"
+    .Some(r#"{"requestID":"per_edit","reply":"reject"}"#)
+  }
+}
+
+layer Unchanged: runner.tools.Files {
+  fn load(file: str) -> Option<str> { .Some("one\n") }
+  fn commit(file: str, text: str) { assert false }
+}
+
+layer EditHost: Host needs { runner.tools.native.Host, runner.tools.Files } {
+  fn load(step: u64) -> Loaded {
+    assert step == 1
+    let defs = runner.request.fileDefinition("edit") ?? ""
+    let config = settings()
+    Loaded { settings: "${config[..config.len()-1]},\"tools\":{\"definitions\":[$defs]}}" }
+  }
+  fn messageID() -> str { "msg_a" }
+  fn now() -> u64 { 0 }
+  fn random() -> f64 { 0.5 }
+  fn sleep(milliseconds: u64) { assert false }
+  fn snapshotReady() -> bool { false }
+  fn execute(request: str) -> Execution fails { runner.Unsupported } {
+    let policy = runner.permission.ToolPolicy { root: "/project", rules: "[]" }
+    let exit = runner.tools.native.execute(policy, request) ?? fail runner.Unsupported { reason: "edit host" }
+    .Snapshot { exit, owner: 42, interruptor: .Some(43) }
+  }
+}
+
+layer EditSource: runner.provider.AI {
+  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 {
+    assert request.contains("\"name\":\"edit\"")
+    0
+  }
+  fn pull(mut handle: u64) -> runner.provider.Read {
+    handle += 1
+    match handle {
+      1 => .Event(r#"{"type":"tool-call","name":"edit","id":"e","input":{"path":"value.js","oldString":"one","newString":"two"}}"#)
+      2 => .Event(r#"{"type":"finish","reason":"tool-calls"}"#)
+      _ => .Eof
+    }
+  }
+  fn close(handle: u64) { assert handle == 3 }
+}
+
+test "native edit is declined once outside the fixture permission path" {
+  provide { EditHost, RejectEdit, Unchanged, EditSource, Sink } {
+    let turn = fresh()?
+    run(mut turn)?
+    assert turn.session.exit.contains(r#""fiberId":42},{"_tag":"Interrupt","fiberId":43"#)
+    for event in turn.session.replay.events { assert !event.kind.starts_with("permission.") }
+  }
+}
