@@ -32,3 +32,20 @@ test "rejection terminates after one request and preserves both interrupt source
   } catch { InvalidRecording { .. } => true, _ => ? }
   assert refused
 }
+
+test "a drained local result enters the next request once without replaying the attempt" {
+  let session = admit("ses_t", "msg_u", "ping", "1970-01-01T00:00:00.000Z", "{}")?
+  let context = r#"{"model":{},"system":[],"tools":[],"maxTokens":32000,"http":{},"affinity":"ses_t"}"#
+  nextRequest(mut session, context)?
+  let header = r#"{"sessionID":"ses_t","assistantMessageID":"msg_a"}"#
+  let tape = r#"{"sessionID":"ses_t","assistantMessageID":"msg_a","agent":"build","clock":0,"model":{"id":"f","providerID":"test"},"cost":[],"events":[{"type":"tool-call","name":"read","id":"r","input":{"filePath":"file"}},{"type":"finish","reason":"tool-calls"}],"toolResult":{"content":[{"type":"text","text":"output"}]}}"#
+  let result = runner.attempt_with_policy(tape, mut session.policy)?
+  let count = result.events.len()
+  let events = std.mem.take(mut result.events)
+  observe(mut session, move events)?
+  acceptSettled(mut session, Tape { input: header }, move result, Option.None)?
+  assert session.replay.events.len() == 3 + count + 1
+  let request = nextRequest(mut session, context)?
+  assert request.contains(r#""result":{"type":"text","value":"output"}"#)
+  assert session.messages.len() == 3
+}

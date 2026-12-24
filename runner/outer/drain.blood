@@ -144,6 +144,11 @@ pub struct Replay {
 priv fn record(mut replay: Replay, mut state: State, tape: Tape, mut policy: runner.retry.Policy)
     -> Step fails { std.json.Bad, std.Malformed, runner.Unsupported, InvalidRecording } {
   let attempt = runner.attempt_with_policy(tape.input, mut policy)?
+  recordResult(mut replay, mut state, tape, move attempt)?
+}
+
+priv fn recordResult(mut replay: Replay, mut state: State, tape: Tape, move attempt: runner.Attempt)
+    -> Step fails { std.json.Bad, std.Malformed, InvalidRecording } {
   let decision = runStep(mut state, attempt.outcome, attempt.failure, tape.recent)?
   for event in move attempt.events { replay.events.push(move event) }
   if decision is .Retry {
