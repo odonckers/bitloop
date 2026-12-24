@@ -1,0 +1,235 @@
+namespace runner.outer
+
+priv fn testState(at: Position) -> State fails { InvalidRecording } {
+  if startDrain(at, Promotable.Input, Pending.Empty) is .Active(state) { return state }
+  fail InvalidRecording { reason: "expected active drain" }
+}
+
+test "a continued turn admits controls on entry and only steers mid-turn" {
+  let at = Position.Continue { step: 4 }
+  assert reach(at, true, Promotable.Input) is .Control
+  assert reach(at, false, Promotable.Input) is .Steer
+  assert reach(Position.BetweenTurns, false, Promotable.Steer) is .Control
+  assert reach(Position.Fresh { forced: false }, true, Promotable.Input) is .Input
+}
+
+test "fresh preflight skips parked work, forced entry moves unforced" {
+  let start = startDrain(Position.Fresh { forced: false }, Promotable.Input, Pending.Parked)
+  assert start is .Done
+  let forced = startDrain(Position.Fresh { forced: true }, Promotable.Input, Pending.Empty)
+  if forced is .Active(initial) {
+    let state = initial
+    let next = advanceToStep(mut state, Pending.Move { steer: false }, Option.Some(0), false)
+    if next is .Done(result) {
+      if result is .Moved { at } {
+        if at is .Fresh { forced } { assert !forced } else { assert false }
+      } else { assert false }
+    } else { assert false }
+  } else { assert false }
+}
+
+test "recorded tool continuation carries step across reload" {
+  let state = testState(Position.Continue { step: 3 })?
+  let next = advanceToStep(mut state, Pending.Empty, Option.Some(0), false)
+  if next is .Ready { first, scope, step } {
+    assert !first
+    assert scope is .Steer
+    assert step == 3
+  } else { assert false }
+  let result = runStep(mut state, r#"{"needsContinuation":true,"_tag":"Completed"}"#, "", [])?
+  assert result is .Finished
+  assert reach(state.at, state.entering, state.promotable) is .Steer
+  assert state.step == 4
+  assert advanceToStep(mut state, Pending.Closed, Option.Some(0), false) is .Done
+}
+
+test "continuation caps include the current response and reset on user input" {
+  let state = testState(Position.Continue { step: 2 })?
+  let length = r#"{"needsContinuation":true,"_tag":"OutputLimit"}"#
+  let three = [Recent.Length, Recent.Length, Recent.Length]
+  let failure = runStep(mut state, length, "", three)?
+  if failure is .StepFailed(error) {
+    assert error == r#"{"type":"output-limit","message":"Response still truncated after two output token limit continuations"}"#
+  } else { assert false }
+  assert state.step == 2
+  let reset = [Recent.Length, Recent.Other, Recent.Length]
+  assert runStep(mut state, length, "", reset)? is .Finished
+  assert state.step == 3
+  let empty = r#"{"_tag":"EmptyResponse"}"#
+  let more = runStep(mut state, empty, "", [Recent.EmptyStop])?
+  if more is .Synthetic(text) {
+    assert text == "Your previous response had no visible output. Continue and produce a visible response."
+  } else { assert false }
+  assert state.step == 3
+  assert runStep(mut state, empty, "", [Recent.EmptyStop, Recent.EmptyStop, Recent.EmptyStop])? is .StepFailed
+}
+
+test "denial propagates the raw interrupt without advancing" {
+  let state = testState(Position.Fresh { forced: true })?
+  let cause = r#"{"_id":"Cause","reasons":[{"_tag":"Interrupt","fiberId":3}]}"#
+  let result = runStep(mut state, "", cause, [])?
+  if result is .Failed(raw) { assert raw == cause } else { assert false }
+  assert state.step == 1
+}
+
+test "stale tool failures precede step failure and preserve running subagent metadata" {
+  let rows = r#"[{"type":"assistant","id":"msg_old","content":[{"type":"text","text":"x"},{"type":"tool","name":"echo","id":"done","state":{"status":"completed"}},{"type":"tool","name":"echo","id":"c1","state":{"status":"streaming","metadata":{"ignored":true}}},{"type":"tool","name":"subagent","id":"c2","executed":true,"state":{"status":"running","metadata":{"sessionID":"ses_child","n":1}}}]},{"type":"assistant","id":"msg_next","content":[]}]"#
+  let events = settleStaleToolCalls("ses_test", rows)?
+  assert events.len() == 4
+  assert events[0].kind == "session.tool.failed"
+  assert events[0].data == r#"{"sessionID":"ses_test","assistantMessageID":"msg_old","id":"c1","error":{"type":"aborted","message":"Tool execution interrupted: echo"},"executed":false}"#
+  assert events[1].data == r#"{"sessionID":"ses_test","assistantMessageID":"msg_old","id":"c2","error":{"type":"aborted","message":"Tool execution interrupted: subagent (sessionID: ses_child)"},"metadata":{"sessionID":"ses_child","n":1},"executed":true}"#
+  assert events[2].kind == "session.step.failed"
+  assert events[2].data == r#"{"sessionID":"ses_test","assistantMessageID":"msg_old","error":{"type":"aborted","message":"Step interrupted"}}"#
+  assert events[3].data.contains("msg_next")
+}
+
+test "a control preempts preparation without a second first hook" {
+  let state = testState(Position.Fresh { forced: true })?
+  assert advanceToStep(mut state, Pending.Empty, Option.None, false) is .Again
+  assert advanceToStep(mut state, Pending.Compaction { steer: true }, Option.None, false) is .Again
+  let next = advanceToStep(mut state, Pending.Promote { steer: false }, Option.Some(1), false)
+  if next is .Ready { first, scope, step } {
+    assert !first
+    assert scope is .Input
+    assert step == 1
+  } else { assert false }
+}
+
+test "steering resets the step allowance and idle input rechecks the boundary" {
+  let state = testState(Position.Continue { step: 4 })?
+  assert lastStepPrompt(state.step, Option.Some(2), "") != ""
+  let next = advanceToStep(mut state, Pending.Promote { steer: true }, Option.Some(1), false)
+  assert next is .Ready
+  assert lastStepPrompt(state.step, Option.Some(2), "") == ""
+  assert runStep(mut state, r#"{"needsContinuation":false,"_tag":"Completed"}"#, "", [])? is .Finished
+  assert advanceToStep(mut state, Pending.Empty, Option.None, true) is .Again
+  assert advanceToStep(mut state, Pending.Parked, Option.None, true) is .Done
+}
+
+test "recovery allowances belong to one logical step" {
+  let state = testState(Position.Continue { step: 4 })?
+  assert runStep(mut state, r#"{"_tag":"TrimMedia"}"#, "", [])? is .TrimMedia
+  assert state.recovery.media == 3
+  assert runStep(mut state, r#"{"_tag":"Compacted"}"#, "", [])? is .Compacted
+  assert !state.recovery.overflow
+  assert runStep(mut state, r#"{"_tag":"RecoverFull"}"#, "", [])? is .RecoverFull
+  assert !state.recovery.continuation
+  assert runStep(mut state, r#"{"_tag":"RequireSignature"}"#, "", [])? is .RequireSignature
+  assert !state.recovery.signature
+  assert state.step == 4
+  assert runStep(mut state, r#"{"needsContinuation":true,"_tag":"Completed"}"#, "", [])? is .Finished
+  assert state.step == 5
+  assert state.recovery.media == 4
+  assert state.recovery.signature && state.recovery.overflow && state.recovery.continuation
+}
+
+test "a moved drain stops at the continuation position before another attempt" {
+  let pending = Pending.Promote { steer: true }
+  let boundaries = [
+    Boundary { pending, promoted: Option.Some(1), inputAfterIdle: false },
+    Boundary { pending: Pending.Move { steer: true }, promoted: Option.None, inputAfterIdle: false }
+  ]
+  let input = r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{"id":"f","providerID":"test"},"cost":[],"events":[{"type":"tool-call","name":"read","id":"r","input":{}},{"type":"finish","reason":"tool-calls"}],"toolResult":{"content":[{"type":"text","text":"ok"}]}}"#
+  let recordings = [Tape { input }]
+  let replay = drain(Position.Fresh { forced: false }, Promotable.Input, pending, boundaries, recordings)?
+  if replay.exit is .Done(result) {
+    if result is .Moved { at } {
+      if at is .Continue { step } { assert step == 2 } else { assert false }
+    } else { assert false }
+  } else { assert false }
+}
+
+test "empty recordings cannot silently complete forced work" {
+  let failed = try {
+    drain(Position.Fresh { forced: true }, Promotable.Input, Pending.Empty, [], [])?
+    false
+  } catch { InvalidRecording { .. } => true, _ => ? }
+  assert failed
+}
+
+test "user rows and visible parts break the empty stop streak, synthetic rows do not" {
+  let rows = r#"[{"type":"assistant","finish":"length"},{"type":"user"},{"type":"synthetic"},{"type":"assistant","finish":"stop","content":[{"type":"reasoning"},{"type":"text","text":" \t\ufeff\u00a0"}]},{"type":"assistant","finish":"stop","content":[{"type":"tool"}]},{"type":"assistant","finish":"stop","content":[{"type":"text","text":"\u0085"}]}]"#
+  let recent = recentRows(rows)?
+  assert recent.len() == 5
+  assert recent[0] is .Length
+  assert recent[1] is .Other
+  assert recent[2] is .EmptyStop
+  assert recent[3] is .Other
+  assert recent[4] is .Other
+}
+
+test "only an interrupted wait reusing the assistant settles it unless shutting down" {
+  let state = testState(Position.Continue { step: 4 })?
+  let retry = runStep(mut state, r#"{"_tag":"Retry","decision":{"retry":true,"attempt":2,"delay":2000},"error":{"type":"api","message":"retry"}}"#, "", [])?
+  if retry is .Retry { attempt, freshAssistant } {
+    assert attempt == 2
+    assert !freshAssistant
+    assert interruptedWait("s", "a", freshAssistant, false) is .Some
+    assert interruptedWait("s", "a", freshAssistant, true) is .None
+    assert interruptedWait("s", "a", true, false) is .None
+  } else { assert false }
+  assert state.step == 4
+}
+
+test "retry publication preserves the error and sleep accounts for publication latency" {
+  let input = r#"{"sessionID":"ses","assistantMessageID":"msg"}"#
+  let outcome = r#"{"error":{"type":"provider.rate-limit","message":"busy"},"decision":{"retry":true,"attempt":2,"delay":2000},"_tag":"Retry"}"#
+  let events = Vec.new<runner.Publication>()
+  let delay = wait(mut events, input, outcome, WaitClock { scheduled: 100, afterPublish: 350 })?
+  assert events.len() == 1
+  assert events[0].kind == "session.retry.scheduled"
+  assert events[0].data == r#"{"sessionID":"ses","assistantMessageID":"msg","attempt":2,"at":2100,"error":{"type":"provider.rate-limit","message":"busy"}}"#
+  assert delay == 1750
+  assert wait(mut events, input, outcome, WaitClock { scheduled: 100, afterPublish: 2200 })? == 0
+}
+
+test "empty stop synthetic events follow attempt settlement and precede the next attempt" {
+  let pending = Pending.Empty
+  let boundary = Boundary { pending, promoted: Option.Some(0), inputAfterIdle: false }
+  let attempts = Vec.new<Tape>()
+  let recent = Vec.new<Recent>()
+  for i in 1..4 {
+    let input = "{\"sessionID\":\"s\",\"assistantMessageID\":\"m$i\",\"agent\":\"build\",\"clock\":0,\"model\":{\"id\":\"f\",\"providerID\":\"test\"},\"cost\":[],\"events\":[{\"type\":\"finish\",\"reason\":\"stop\"}]}"
+    recent.push(Recent.EmptyStop)
+    attempts.push(Tape { input, recent: recent.clone() })
+  }
+  let report = drain(Position.Fresh { forced: true }, Promotable.Input, pending, [boundary], attempts)?
+  assert report.exit is .Failed
+  assert report.decisions[2] is .StepFailed
+  assert report.events.len() == 11
+  assert report.events[2].kind == "session.step.ended"
+  assert report.events[3].kind == "session.synthetic"
+  assert report.events[3].data == r#"{"sessionID":"s","text":"Your previous response had no visible output. Continue and produce a visible response."}"#
+  assert report.events[4].kind == "session.step.started"
+}
+
+test "retry policy lasts for one logical step and publishes before the next attempt" {
+  let failure = r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{"id":"f","providerID":"test"},"cost":[],"events":[],"streamFailure":{"_tag":"AI.Error","reason":{"_tag":"RateLimit","message":"busy"}},"retryPolicy":{"random":0.5}}"#
+  let tool = r#"{"sessionID":"s","assistantMessageID":"m","agent":"build","clock":0,"model":{"id":"f","providerID":"test"},"cost":[],"events":[{"type":"tool-call","name":"read","id":"r","input":{}},{"type":"finish","reason":"tool-calls"}],"toolResult":{"content":[{"type":"text","text":"ok"}]}}"#
+  let stop = r#"{"sessionID":"s","assistantMessageID":"n","agent":"build","clock":0,"model":{"id":"f","providerID":"test"},"cost":[],"events":[{"type":"text-start","id":"t"},{"type":"text-delta","id":"t","text":"ok"},{"type":"text-end","id":"t"},{"type":"finish","reason":"stop"}]}"#
+  let boundary = Boundary { pending: Pending.Empty, promoted: Option.Some(0), inputAfterIdle: false }
+  let first = Tape { input: failure.clone(), clock: .Some(WaitClock { scheduled: 0, afterPublish: 100 }) }
+  let second = Tape { input: failure.clone(), clock: .Some(WaitClock { scheduled: 2000, afterPublish: 2000 }) }
+  let third = Tape { input: failure.replace("\"m\"", "\"n\""), clock: .Some(WaitClock { scheduled: 6000, afterPublish: 6000 }) }
+  let attempts = [first, second, Tape { input: tool }, third, Tape { input: stop }]
+  let result = drain(Position.Fresh { forced: true }, Promotable.Input, Pending.Empty, [boundary, boundary, boundary], attempts)?
+  assert result.exit is .Done
+  assert result.sleeps.len() == 3
+  assert result.sleeps[0].milliseconds == 1900
+  assert result.sleeps[1].milliseconds == 4000
+  assert result.sleeps[2].milliseconds == 2000
+  for sleep in result.sleeps {
+    assert result.events[sleep.eventCount - 1].kind == "session.retry.scheduled"
+    assert result.events[sleep.eventCount].kind == "session.step.started"
+  }
+}
+
+test "a missing current row cannot silently bypass the continuation cap" {
+  let state = testState(Position.Fresh { forced: true })?
+  let refused = try {
+    runStep(mut state, r#"{"_tag":"EmptyResponse"}"#, "", [])?
+    false
+  } catch { InvalidRecording { .. } => true, _ => ? }
+  assert refused
+}
