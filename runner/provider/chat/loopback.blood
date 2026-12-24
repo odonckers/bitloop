@@ -1,0 +1,27 @@
+namespace runner.provider.chat
+
+/// Test fixture for the primary runner. No network or credential access.
+pub layer Loopback: runner.provider.AI {
+  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 fails { runner.Unsupported } {
+    let model = std.json.Cursor.new(request).field("model") ?? fail runner.Unsupported { reason: "missing model" }
+    let api = model.field("api") ?? fail runner.Unsupported { reason: "missing api" }
+    let name = api.field("name") ?? fail runner.Unsupported { reason: "missing name" }
+    if (name.as_str() ?? "") != "chat-completions" || (options ?? "") != "{}" {
+      fail runner.Unsupported { reason: "expected prepared chat request" }
+    }
+    if context.is_some() { return 77 }
+    0
+  }
+  fn pull(mut handle: u64) -> runner.provider.Read fails { runner.Unsupported } {
+    if handle == 77 { return .Interrupted(handle) }
+    handle += 1
+    match handle {
+      1 => .Event(r#"{"type":"text-start","id":"text-0"}"#)
+      2 => .Event(r#"{"type":"text-delta","id":"text-0","text":"answer"}"#)
+      3 => .Event(r#"{"type":"text-end","id":"text-0"}"#)
+      4 => .Event(r#"{"type":"finish","reason":"stop","raw":"stop"}"#)
+      _ => .Eof
+    }
+  }
+  fn close(handle: u64) {}
+}
