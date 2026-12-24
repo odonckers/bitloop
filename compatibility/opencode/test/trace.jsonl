@@ -1,0 +1,15 @@
+{"publish":[{"type":"session.step.started","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","agent":"build","model":{"id":"test-model","providerID":"test"},"assistantMessageID":"msg_test","started":1700000000000}]}
+{"publish":[{"type":"session.step.first-token","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_test"}]}
+{"publish":[{"type":"session.text.started","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_test","ordinal":0}]}
+{"publish":[{"type":"session.text.delta","durability":"ephemeral"},{"sessionID":"ses_reference","assistantMessageID":"msg_test","ordinal":0,"delta":"Te"}]}
+{"publish":[{"type":"session.text.delta","durability":"ephemeral"},{"sessionID":"ses_reference","assistantMessageID":"msg_test","ordinal":0,"delta":"sting"}]}
+{"publish":[{"type":"session.text.ended","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_test","ordinal":0,"text":"Testing"}]}
+{"publish":[{"type":"session.tool.input.started","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_test","id":"call_test","name":"bash"}]}
+{"publish":[{"type":"session.tool.input.ended","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_test","id":"call_test","text":""}]}
+{"publish":[{"type":"session.tool.called","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_test","id":"call_test","input":{"command":"bun test.js"},"executed":false}]}
+{"publish":[{"type":"session.step.streamed","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_test"}]}
+{"publish":[{"type":"permission.asked","durability":"ephemeral"},{"id":"per_test","sessionID":"ses_reference","action":"bash","resources":["bun test.js"],"source":{"type":"tool","messageID":"msg_test","id":"call_test"}}]}
+{"publish":[{"type":"permission.replied","durability":"ephemeral"},{"sessionID":"ses_reference","requestID":"per_test","reply":"once"}]}
+{"publish":[{"type":"session.tool.success","durability":"durable","durable":{"aggregate":"sessionID","version":2}},{"sessionID":"ses_reference","assistantMessageID":"msg_test","id":"call_test","content":[{"type":"text","text":"ok\n"}],"executed":false}]}
+{"publish":[{"type":"session.step.ended","durability":"durable","durable":{"aggregate":"sessionID","version":1}},{"sessionID":"ses_reference","assistantMessageID":"msg_test","finish":"tool-calls","tokens":{"input":10,"output":4,"reasoning":2,"cache":{"read":3,"write":2}},"cost":0}]}
+{"outcome":{"needsContinuation":true,"_tag":"Completed"}}

@@ -1,0 +1,69 @@
+{
+  "sessionID": "ses_reference",
+  "assistantMessageID": "msg_denied",
+  "agent": "build",
+  "clock": 1700000000000,
+  "model": {
+    "id": "test-model",
+    "providerID": "test"
+  },
+  "cost": [],
+  "lastStep": false,
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Change 2 to 3 in value.js."
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "type": "text-start",
+      "id": "text_denied"
+    },
+    {
+      "type": "text-delta",
+      "id": "text_denied",
+      "text": "Ed"
+    },
+    {
+      "type": "text-delta",
+      "id": "text_denied",
+      "text": "iting"
+    },
+    {
+      "type": "text-end",
+      "id": "text_denied"
+    },
+    {
+      "type": "tool-call",
+      "id": "call_denied",
+      "name": "edit",
+      "input": {
+        "filePath": "value.js",
+        "oldString": "2",
+        "newString": "3"
+      }
+    },
+    {
+      "type": "finish",
+      "reason": "tool-calls",
+      "usage": {
+        "inputTokens": 15,
+        "outputTokens": 6,
+        "nonCachedInputTokens": 10,
+        "cacheReadInputTokens": 3,
+        "cacheWriteInputTokens": 2,
+        "reasoningTokens": 2
+      }
+    }
+  ],
+  "decision": {
+    "id": "per_denied",
+    "reply": "reject"
+  }
+}

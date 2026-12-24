@@ -1,0 +1,63 @@
+{
+  "sessionID": "ses_reference",
+  "assistantMessageID": "msg_last",
+  "agent": "build",
+  "clock": 1700000000000,
+  "model": {
+    "id": "test-model",
+    "providerID": "test"
+  },
+  "cost": [],
+  "lastStep": true,
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Read value.js, change 1 to 2 and run bun test.js."
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "type": "text-start",
+      "id": "text_last"
+    },
+    {
+      "type": "text-delta",
+      "id": "text_last",
+      "text": "Re"
+    },
+    {
+      "type": "text-delta",
+      "id": "text_last",
+      "text": "ading"
+    },
+    {
+      "type": "text-end",
+      "id": "text_last"
+    },
+    {
+      "type": "tool-call",
+      "id": "call_last",
+      "name": "read",
+      "input": {
+        "filePath": "value.js"
+      }
+    },
+    {
+      "type": "finish",
+      "reason": "tool-calls",
+      "usage": {
+        "inputTokens": 15,
+        "outputTokens": 6,
+        "nonCachedInputTokens": 10,
+        "cacheReadInputTokens": 3,
+        "cacheWriteInputTokens": 2,
+        "reasoningTokens": 2
+      }
+    }
+  ]
+}
