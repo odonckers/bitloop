@@ -1,6 +1,10 @@
-# botd-loop
+# bitloop
 
-botd's own agent loop as a library: it sends a conversation to a model's chat completions API with your key, streams the reply, has your program run the tools the model calls, and loops until the model answers. [botd](https://github.com/odonckers/botd) runs its bots on it, and your program can too. It was called Bitloop while it lived in botd.
+botd's own agent loop as a library: it sends a conversation to a model's chat completions API with your key, streams the reply, has your program run the tools the model calls, and loops until the model answers. [botd](https://github.com/odonckers/botd) runs its bots on it, and your program can too.
+
+The repository is now [bitloop](https://github.com/odonckers/bitloop).
+The published crate names and Swift package product are unchanged.
+See the [architecture guide](https://botd.sh/architecture/#bitloop) for how the daemon uses the loop.
 
 | Crate | What it is |
 | --- | --- |

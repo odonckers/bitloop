@@ -74,7 +74,7 @@ Nothing is released yet. A release will build the XCFramework on macOS, zip it, 
 ```swift
 .binaryTarget(
     name: "BotdLoopFFI",
-    url: "https://github.com/odonckers/botd-loop/releases/download/vX.Y.Z/BotdLoopFFI.xcframework.zip",
+    url: "https://github.com/odonckers/bitloop/releases/download/vX.Y.Z/BotdLoopFFI.xcframework.zip",
     checksum: "<swift package compute-checksum BotdLoopFFI.xcframework.zip>"
 ),
 ```
