@@ -1,0 +1,127 @@
+namespace runner.outer
+
+/// One admitted user prompt. Empty exit means the caller still owes a request or an attempt.
+pub struct Session {
+  id: str,
+  admitted: str,
+  messages: Vec<str> = [],
+  replay: Replay = Replay {},
+  exit: str = "",
+  priv state: State,
+  priv policy: runner.retry.Policy,
+  priv waiting: bool = false,
+  priv usage: str = "{}"
+}
+
+priv fn jsonField(c: std.json.Cursor, key: str) -> str fails { std.json.Bad, std.Malformed } {
+  std.text.from_utf8_slice(c.field(key)?.raw()?)?
+}
+
+/// Fresh, single steered user admission with initial instruction sync and successful promotion.
+pub fn admit(sessionID: str, inboxID: str, text: str, created: str, delta: str)
+    -> Session fails { std.json.Bad, InvalidRecording } {
+  let doc = std.json.Cursor.new(delta)
+  if !(doc.kind()? is .Object) { fail InvalidRecording { reason: "instruction delta" } }
+  doc.skip_value()?
+  if !doc.at_end() { fail InvalidRecording { reason: "instruction delta suffix" } }
+  let sid = std.json.encode(sessionID)
+  let id = std.json.encode(inboxID)
+  let body = std.json.encode(text)
+  let item = "\"type\":\"user\",\"payload\":{\"text\":$body},\"delivery\":\"steer\""
+  let admitted = "{\"id\":$id,\"sessionID\":$sid,\"time\":{\"created\":${std.json.encode(created)}},$item}"
+  let pending = Pending.Promote { steer: true }
+  let .Active(initial) = startDrain(Position.Fresh { forced: false }, Promotable.Input, pending)
+    else { fail InvalidRecording { reason: "inactive prompt" } }
+  let state = initial
+  let ready = advanceToStep(mut state, pending, Option.Some(1), false)
+  if !(ready is .Ready) { fail InvalidRecording { reason: "unpromoted prompt" } }
+  let s = Session { id: sessionID.clone(), admitted, state, policy: runner.retry.make() }
+  s.replay.events.push(runner.Publication {
+    kind: "session.inbox.enqueued", data: "{\"inboxID\":$id,\"sessionID\":$sid,\"item\":{$item}}"
+  })
+  s.replay.events.push(runner.Publication {
+    kind: "session.instructions.updated", data: "{\"sessionID\":$sid,\"delta\":$delta}"
+  })
+  s.replay.events.push(runner.Publication {
+    kind: "session.inbox.delivered", data: "{\"sessionID\":$sid,\"inboxID\":$id}"
+  })
+  s.messages.push("{\"id\":$id,\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":$body}]}")
+  move s
+}
+
+/// Assemble the text fixture's provider request from prepared settings and projected messages.
+pub fn nextRequest(mut s: Session, context: str) -> str fails { std.json.Bad, std.Malformed, InvalidRecording } {
+  if s.waiting || !s.exit.is_empty() { fail InvalidRecording { reason: "request out of order" } }
+  let c = std.json.Cursor.new(context)
+  if c.get_field("messages")?.is_some() { fail InvalidRecording { reason: "history is session-owned" } }
+  let fields = Vec.new<str>()
+  for key in ["model", "system", "messages", "tools", "maxTokens", "http", "affinity"] {
+    if key == "messages" {
+      fields.push("\"messages\":[${std.text.join(s.messages, ",")}]")
+    } else {
+      fields.push("\"${key}\":${jsonField(c, key)?}")
+    }
+  }
+  s.waiting = true
+  "{${std.text.join(fields, ",")}}"
+}
+
+priv fn usageUpdate(mut s: Session, data: std.json.Cursor) fails { std.json.Bad, std.Malformed } {
+  if !data.opt_field("tokens")?.is_some() { return }
+  let raw = std.text.from_utf8_slice(data.raw()?)?
+  s.usage = runner.usage.add(s.usage, raw)
+  let tail = s.usage[1..s.usage.len()]
+  s.replay.events.push(runner.Publication {
+    kind: "session.usage.updated", data: "{\"sessionID\":${std.json.encode(s.id)},$tail"
+  })
+}
+
+/// Accept exactly one returned stream with settled tool effects. An interruptor is a trusted
+/// observation of the coordinator cancelling the owner after a declined interaction.
+pub fn acceptAttempt(mut s: Session, tape: Tape, interruptor: Option<u64>)
+    fails { std.json.Bad, std.Malformed, InvalidRecording, runner.Unsupported } {
+  if !s.waiting || !s.exit.is_empty() { fail InvalidRecording { reason: "unexpected attempt" } }
+  let input = std.json.Cursor.new(tape.input)
+  if input.field("sessionID")?.as_str()? != s.id { fail InvalidRecording { reason: "session mismatch" } }
+  let first = s.replay.events.len()
+  let decision = record(mut s.replay, mut s.state, tape, mut s.policy)?
+  s.waiting = false
+  let end = s.replay.events.len()
+  for i in first..end {
+    let kind = s.replay.events[i].kind
+    if kind == "session.step.ended" || kind == "session.step.failed" {
+      let data = s.replay.events[i].data.clone()
+      usageUpdate(mut s, std.json.Cursor.new(data))?
+    }
+  }
+  if decision is .Failed(cause) {
+    let failure = cause.clone()
+    if interruptor is .Some(id) {
+      if input.field("decision")?.field("reply")?.as_str()? != "reject" {
+        fail InvalidRecording { reason: "unexpected coordinator interruption" }
+      }
+      let owner = input.field("fiberId")?.as_u64()?
+      let reasons = "{\"_tag\":\"Interrupt\",\"fiberId\":$owner},{\"_tag\":\"Interrupt\",\"fiberId\":$id}"
+      failure = "{\"_id\":\"Cause\",\"reasons\":[$reasons]}"
+    }
+    s.exit = "{\"_id\":\"Exit\",\"_tag\":\"Failure\",\"cause\":$failure}"
+    s.replay.exit = Exit.Failed
+  } else if interruptor.is_some() {
+    fail InvalidRecording { reason: "interrupt without failure" }
+  } else if decision is .Finished {
+    if s.state.at is .Continue {
+      let assistant = input.field("assistantMessageID")?.as_str()?
+      projectContinuation(mut s, assistant, first, end)?
+    }
+    let next = advanceToStep(mut s.state, Pending.Empty, Option.Some(0), false)
+    if next is .Done(result) {
+      s.replay.exit = Exit.Done(result)
+      s.exit = "{\"_id\":\"Exit\",\"_tag\":\"Success\",\"value\":${s.admitted}}"
+    } else {
+      s.policy = runner.retry.make()
+    }
+  } else if !(decision is .Retry) {
+    fail InvalidRecording { reason: "unsupported session recovery" }
+  }
+  s.replay.decisions.push(move decision)
+}
