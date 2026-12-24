@@ -1,0 +1,50 @@
+namespace runner.tools
+
+/// Execute a prepared direct foreground shell call under the current host policy.
+pub fn shell(policy: runner.permission.ToolPolicy, snapshot: str) -> str
+    needs { runner.tools.native.Host, runner.tools.native.Command } fails { Unsupported, std.json.Bad, std.sys.IoError } {
+  let args = std.json.Cursor.new(snapshot)
+  check(args.raw()?.len() == snapshot.len(), "single snapshot")?
+  fields(args, ["sessionID", "agent", "messageID", "call", "definitions"])?
+  let event = args.field("call")?
+  fields(event, ["type", "id", "name", "input"])?
+  check(string(event, "type")? == "tool-call" && string(event, "name")? == "shell" &&
+    string(args, "agent")? == "build", "direct shell only")?
+  let defs = args.field("definitions")?
+  let found = false
+  while defs.next_elem()? is .Some(entry) {
+    if entry.index(0)?.as_str()? == "shell" {
+      let def = entry.index(1)?
+      check(!found && string(def, "name")? == "shell" && string(def, "type")? == "tool", "definition")?
+      found = true
+    }
+  }
+  if !found { return failure("Tool is not available for this request: shell") }
+  let input = event.field("input")?
+  fields(input, ["command"])?
+  let command = string(input, "command")?
+  runner.tools.native.confined(policy.root, command)?
+  let id = runner.tools.native.Host.request_id()?
+  let service = runner.permission.Service.new()
+  let exit = try {
+    let outcome = service.assert_shell(id, string(args, "sessionID")?, string(args, "messageID")?,
+      string(event, "id")?, command, policy)?
+    match outcome {
+      .Some(value) => value
+      .None => runner.tools.native.resume(mut service, id)?
+    }
+  } catch {
+    runner.permission.Unsupported {} => fail Unsupported { reason: "unsupported shell permission" }
+    _ => ?
+  }
+  if exit != r#"{"_id":"Exit","_tag":"Success"}"# {
+    let reason = std.json.Cursor.new(exit).field("cause")?.field("reasons")?.index(0)?
+    if string(reason, "_tag")? == "Die" { return exit }
+    let error = reason.field("error")?
+    let message = if string(error, "_tag")? == "Permission.BlockedError" {
+      error.str_or("reason", "Permission denied: shell")?
+    } else { string(error, "feedback")? }
+    return toolError(message, ",\"error\":${raw(error)?}")
+  }
+  runner.tools.native.completed(runner.tools.native.Command.run(policy.root, command)?)?
+}

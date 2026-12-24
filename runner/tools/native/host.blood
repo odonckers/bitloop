@@ -12,6 +12,11 @@ priv fn settle(id: str, input: str, options: str, policy: runner.permission.Tool
   let service = runner.permission.Service.new()
   let outcome = service.assert_tool(id, input, options, policy)?
   if outcome is .Some(exit) { return exit }
+  resume(mut service, id)?
+}
+
+fn resume(mut service: runner.permission.Service, id: str) -> str
+    needs { Host } fails { runner.permission.Unsupported, runner.tools.Unsupported } {
   for event in service.events { Host.publish(event)? }
   service.events.clear()
   let reply = match Host.wait(id)? {

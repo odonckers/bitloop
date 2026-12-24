@@ -1,0 +1,22 @@
+namespace runner.permission
+
+/// Assert one scanned foreground command with its upstream save offer.
+pub fn Service.assert_shell(mut service: Service, id: str, session: str, message: str, call: str,
+    command: str, policy: ToolPolicy) -> Option<str> fails { Unsupported } {
+  if !id.starts_with("per_") || id.len() <= 4 || !session.starts_with("ses_") ||
+      !message.starts_with("msg_") || call.is_empty() || policy.saved != "[]" {
+    fail Unsupported {}
+  }
+  let source = Source { type: "tool", messageID: message.clone(), id: call.clone() }
+  let input = Input { id: id.clone(), sessionID: session.clone(), agent: "build",
+    action: "shell", resources: [command.clone()], source }
+  let rules = relevant(policy.rules, "shell")?
+  let effect = evaluate_all(input, rules)
+  if effect == "allow" { return .Some(success()) }
+  if effect == "deny" { return .Some(blocked(input, rules, "")) }
+  if policy.unattended {
+    return .Some(blocked(input, rules, "Permission shell needs approval, and nobody is present to give it"))
+  }
+  let head = command.split(" ")[0]
+  service.create(input, true, ",\"save\":[${std.json.encode("$head *")}]")
+}
