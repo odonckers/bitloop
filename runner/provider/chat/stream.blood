@@ -1,0 +1,196 @@
+// OpenCode packages/ai/src/protocols/openai-chat.ts and utils/lifecycle.ts.
+// Copyright (c) 2025 opencode. See ../../LICENSE.opencode.
+namespace runner.provider.chat
+
+struct Call {
+  index: u64
+  id: str
+  name: str
+  args: str = ""
+}
+
+struct Decoder {
+  line: std.bytes.Bytes = std.bytes.Bytes.new()
+  cr: bool = false
+  data: str = ""
+  events: Vec<str> = Vec.new<str>()
+  calls: Vec<Call> = Vec.new<Call>()
+  text: bool = false
+  refused: bool = false
+  reasoning: str = ""
+  reason: str = ""
+  raw: str = ""
+  usage: str = ""
+  error: str = ""
+  done: bool = false
+}
+
+fn failure(reason: str) -> str {
+  "{\"_tag\":\"AI.Error\",\"reason\":$reason,\"cause\":$reason}"
+}
+
+fn halt(mut s: Decoder) fails { std.json.Bad, runner.Unsupported } {
+  if s.done { return }
+  s.done = true
+  if s.reason.is_empty() {
+    s.error = failure(r#"{"_tag":"Provider","message":"OpenAI Chat stream ended without finish_reason","problem":"incomplete-stream"}"#)
+    return
+  }
+  if !s.reasoning.is_empty() {
+    s.events.push("{\"type\":\"reasoning-end\",\"id\":\"reasoning-0\"${s.reasoning}}")
+  }
+  if s.reason == "stop" || s.reason == "tool-calls" {
+    for call in s.calls {
+      let info = "\"id\":${call.id},\"name\":${call.name}"
+      let input = if call.args.is_empty() { "{}" } else { std.json.Value.parse(call.args)?.encode() }
+      s.events.push("{\"type\":\"tool-input-end\",$info}")
+      s.events.push("{\"type\":\"tool-call\",$info,\"input\":$input}")
+      s.reason = "tool-calls"
+    }
+  }
+  if s.text { s.events.push(r#"{"type":"text-end","id":"text-0"}"#) }
+  if s.refused && s.reason == "stop" { s.reason = "content-filter"; s.raw = "refusal" }
+  let raw = std.json.encode(s.raw)
+  s.events.push("{\"type\":\"finish\",\"reason\":\"${s.reason}\",\"raw\":$raw${s.usage}}")
+}
+
+priv fn tool(mut s: Decoder, item: std.json.Cursor) fails { std.json.Bad, runner.Unsupported } {
+  let index = item.opt_u64("index")? ?? 0
+  let f = item.field("function")?
+  let id = item.str_or("id", "")?
+  let name = f.str_or("name", "")?
+  let pos = s.calls.len()
+  for i in 0..s.calls.len() {
+    if s.calls[i].index == index { pos = i; break }
+  }
+  if pos == s.calls.len() {
+    if name.is_empty() || id.is_empty() || pos >= 128 { fail runner.Unsupported { reason: "chat tool identity" } }
+    let key = std.json.encode(id)
+    let label = std.json.encode(name)
+    s.events.push("{\"type\":\"tool-input-start\",\"id\":$key,\"name\":$label}")
+    s.calls.push(Call { index, id: key, name: label })
+  }
+  let call = s.calls[pos]
+  if (!id.is_empty() && call.id != std.json.encode(id)) || (!name.is_empty() && call.name != std.json.encode(name)) {
+    fail runner.Unsupported { reason: "chat tool changed identity" }
+  }
+  let delta = f.str_or("arguments", "")?
+  if delta.is_empty() { return }
+  if s.calls[pos].args.len() + delta.len() > 1048576 { fail runner.Unsupported { reason: "chat tool size" } }
+  s.calls[pos].args.push(delta)
+  let partial: Option<std.json.Value> = try std.json.Value.parse(s.calls[pos].args)
+  let input = if partial is .Some(value) { value.encode() } else { "{}" }
+  let info = "\"id\":${s.calls[pos].id},\"name\":${s.calls[pos].name}"
+  s.events.push("{\"type\":\"tool-input-delta\",$info,\"text\":${std.json.encode(delta)},\"input\":$input}")
+}
+
+priv fn deltaEvents(mut s: Decoder, delta: std.json.Cursor) fails { std.json.Bad, runner.Unsupported } {
+  if delta.opt_field("reasoning_details")?.is_some() || delta.opt_field("reasoning_opaque")?.is_some() {
+    fail runner.Unsupported { reason: "structured chat reasoning" }
+  }
+  for field in ["reasoning_content", "reasoning", "reasoning_text"] {
+    let text = delta.str_or(field, "")?
+    if text.is_empty() { continue }
+    if s.reasoning.is_empty() {
+      s.reasoning = ",\"native\":{\"openai\":{\"reasoningField\":\"$field\"}}"
+      s.events.push("{\"type\":\"reasoning-start\",\"id\":\"reasoning-0\"${s.reasoning}}")
+    }
+    s.events.push("{\"type\":\"reasoning-delta\",\"id\":\"reasoning-0\",\"text\":${std.json.encode(text)}${s.reasoning}}")
+    break
+  }
+  for field in ["content", "refusal"] {
+    let text = delta.str_or(field, "")?
+    if text.is_empty() { continue }
+    if !s.text { s.events.push(r#"{"type":"text-start","id":"text-0"}"#); s.text = true }
+    if field == "refusal" { s.refused = true }
+    s.events.push("{\"type\":\"text-delta\",\"id\":\"text-0\",\"text\":${std.json.encode(text)}}")
+  }
+  if delta.opt_field("tool_calls")? is .Some(calls) {
+    if !s.reason.is_empty() { fail runner.Unsupported { reason: "tool after finish" } }
+    let calls = calls
+    while calls.next_elem()? is .Some(item) { tool(mut s, item)? }
+  }
+}
+
+priv fn usage(value: std.json.Cursor) -> str fails { std.json.Bad, runner.Unsupported } {
+  let input = value.field("prompt_tokens")?.as_u64()?
+  let output = value.field("completion_tokens")?.as_u64()?
+  if input > 4294967295 || output > 4294967295 { fail runner.Unsupported { reason: "chat usage range" } }
+  let cached = value.opt_u64("cache_read_input_tokens")?
+  if value.opt_u64("cached_tokens")? is .Some(n) { cached = .Some(n) }
+  if value.opt_u64("prompt_cache_hit_tokens")? is .Some(n) { cached = .Some(n) }
+  let written = value.opt_u64("cache_created_input_tokens")?
+  let reasoning = value.opt_u64("reasoning_tokens")?
+  if value.opt_field("prompt_tokens_details")? is .Some(details) {
+    if details.opt_u64("cached_tokens")? is .Some(n) { cached = .Some(n) }
+    if details.opt_u64("cache_write_tokens")? is .Some(n) { written = .Some(n) }
+  }
+  if value.opt_field("completion_tokens_details")? is .Some(details) {
+    if details.opt_u64("reasoning_tokens")? is .Some(n) { reasoning = .Some(n) }
+  }
+  let total = value.opt_u64("total_tokens")? ?? (input + output)
+  if (cached ?? 0) > input || (written ?? 0) > input - (cached ?? 0) || (reasoning ?? 0) > 4294967295 {
+    fail runner.Unsupported { reason: "chat usage breakdown" }
+  }
+  if total == input + output + (reasoning ?? 0) { output += reasoning ?? 0 }
+  let uncached = input - (cached ?? 0) - (written ?? 0)
+  let out = ",\"usage\":{\"inputTokens\":$input,\"outputTokens\":$output,\"nonCachedInputTokens\":$uncached"
+  if cached is .Some(n) { out.push(",\"cacheReadInputTokens\":$n") }
+  if written is .Some(n) { out.push(",\"cacheWriteInputTokens\":$n") }
+  if reasoning is .Some(n) { out.push(",\"reasoningTokens\":$n") }
+  out.push(",\"totalTokens\":$total,\"native\":{\"openai\":${std.json.Value.parse(json(value)?)?.encode()}}}")
+  out
+}
+
+fn frame(mut s: Decoder, data: str) fails { std.json.Bad, runner.Unsupported } {
+  if data == "[DONE]" { halt(mut s)?; return }
+  let check = std.json.Cursor.new(data)
+  check.skip_value()?
+  if !check.at_end() { fail runner.Unsupported { reason: "chat trailing data" } }
+  let event = std.json.Cursor.new(data)
+  if event.opt_field("error")?.is_some() { fail runner.Unsupported { reason: "chat provider error" } }
+  let stats = event.opt_field("usage")?
+  if stats is .Some(value) { s.usage = usage(value)? }
+  let .Some(choices) = event.opt_field("choices")? else { return }
+  let .Some(choice) = choices.next_elem()? else { return }
+  if stats.is_none() && choice.opt_field("usage")? is .Some(value) { s.usage = usage(value)? }
+  if choice.opt_field("delta")? is .Some(delta) { deltaEvents(mut s, delta)? }
+  let reason = choice.str_or("finish_reason", "")?
+  if !reason.is_empty() && s.reason.is_empty() {
+    s.reason = match reason {
+      "stop" | "end" => "stop"
+      "length" | "model_context_window_exceeded" => "length"
+      "content_filter" | "sensitive" => "content-filter"
+      "function_call" | "tool_calls" => "tool-calls"
+      "error" | "network_error" => fail runner.Unsupported { reason: "chat finish error" }
+      _ => "unknown"
+    }
+    s.raw = choice.str_or("native_finish_reason", reason)?
+  }
+}
+
+priv fn line(mut s: Decoder) fails { std.json.Bad, runner.Unsupported } {
+  let text = s.line.to_str() ?? fail runner.Unsupported { reason: "chat SSE encoding" }
+  s.line.clear()
+  if text.is_empty() {
+    if !s.data.is_empty() {
+      let data = s.data.clone()
+      s.data = ""
+      frame(mut s, data)?
+    }
+  } else if text.starts_with("data:") || text == "data" {
+    if !s.data.is_empty() { s.data.push("\n") }
+    let offset = if text.starts_with("data: ") { 6 } else { std.num.min(5, text.len()) }
+    s.data.push(text[offset..text.len()])
+  }
+}
+
+fn feed(mut s: Decoder, bytes: [u8]) fails { std.json.Bad, runner.Unsupported } {
+  for b in bytes {
+    if s.done { break }
+    if b == 10 && s.cr { s.cr = false; continue }
+    s.cr = b == 13
+    if b == 10 || b == 13 { line(mut s)? } else { s.line.push_byte(b) }
+    if s.line.len() + s.data.len() > 1048576 { fail runner.Unsupported { reason: "chat SSE size" } }
+  }
+}

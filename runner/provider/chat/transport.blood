@@ -1,0 +1,39 @@
+namespace runner.provider.chat
+
+fn validate(endpoint: str, token: str) fails { runner.Unsupported } {
+  for i in 0..endpoint.len() {
+    if endpoint.byte(i) <= 32 || endpoint.byte(i) >= 127 { fail runner.Unsupported { reason: "chat URL encoding" } }
+  }
+  if endpoint.contains("@") || endpoint.contains("#") || endpoint.contains("?") || endpoint.contains("\\") || endpoint.ends_with("/") {
+    fail runner.Unsupported { reason: "chat base URL" }
+  }
+  if endpoint.starts_with("https://") && endpoint.len() > 8 && endpoint.byte(8) != 47 { return }
+  let prefix = "http://127.0.0.1:"
+  if !token.is_empty() || !endpoint.starts_with(prefix) { fail runner.Unsupported { reason: "chat requires HTTPS" } }
+  let end = prefix.len()
+  while end < endpoint.len() && endpoint.byte(end) != 47 { end += 1 }
+  let port = std.num.parse_u64(endpoint[prefix.len()..end]) ?? fail runner.Unsupported { reason: "chat loopback port" }
+  if port == 0 || port > 65535 { fail runner.Unsupported { reason: "chat loopback port" } }
+}
+
+fn invalid() -> str {
+  failure(r#"{"_tag":"InvalidOutput","message":"Invalid OpenAI Chat stream"}"#)
+}
+
+fn transportError(code: i32) -> str {
+  if code == -4 { return invalid() }
+  if code == -3 { return failure(r#"{"_tag":"Timeout","message":"Chat transport timed out","scope":"chunk"}"#) }
+  if code > -1000 {
+    return failure(r#"{"_tag":"Network","message":"Chat transport failed","operation":"read","transport":"http"}"#)
+  }
+  let status = -1000 - code
+  let tag = match status {
+    401 | 403 => "Authentication"
+    413 => "PayloadTooLarge"
+    429 => "RateLimit"
+    x if x == 408 || (x >= 500 && x <= 599) => "Provider"
+    _ => "InvalidRequest"
+  }
+  let problem = if tag == "Provider" { ",\"problem\":\"internal\"" } else { "" }
+  failure("{\"_tag\":\"$tag\",\"message\":\"HTTP $status\",\"http\":{\"status\":$status,\"headers\":{}}$problem}")
+}

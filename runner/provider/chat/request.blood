@@ -1,0 +1,100 @@
+// OpenCode packages/ai/src/protocols/openai-chat.ts, fromRequest.
+// Copyright (c) 2025 opencode. See ../../LICENSE.opencode.
+namespace runner.provider.chat
+
+fn json(value: std.json.Cursor) -> str fails { std.json.Bad, runner.Unsupported } {
+  std.text.from_utf8_slice(value.raw()?) ?? fail runner.Unsupported { reason: "chat JSON encoding" }
+}
+
+fn quoted(value: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+  std.json.encode(value.field(key)?.as_str()?)
+}
+
+priv fn lines(parts: std.json.Cursor) -> str fails { std.json.Bad, runner.Unsupported } {
+  let items = parts
+  let texts = Vec.new<str>()
+  while items.next_elem()? is .Some(item) {
+    if item.field("type")?.as_str()? != "text" { fail runner.Unsupported { reason: "chat media" } }
+    texts.push(item.field("text")?.as_str()?)
+  }
+  std.json.encode(std.text.join(texts, "\n"))
+}
+
+priv fn messages(doc: std.json.Cursor) -> str fails { std.json.Bad, runner.Unsupported } {
+  let out = Vec.new<str>()
+  let system = doc.field("system")?
+  if json(system)? != "[]" { let content = lines(system)?; out.push("{\"role\":\"system\",\"content\":$content}") }
+  let history = doc.field("messages")?
+  while history.next_elem()? is .Some(message) {
+    let role = message.field("role")?.as_str()?
+    let parts = message.field("content")?
+    let text = ""
+    let calls = Vec.new<str>()
+    let hasText = false
+    while parts.next_elem()? is .Some(part) {
+      let kind = part.field("type")?.as_str()?
+      if role == "tool" && kind == "tool-result" {
+        let result = part.field("result")?
+        let value = result.field("value")?
+        let content = match result.field("type")?.as_str()? {
+          "text" => std.json.encode(value.as_str()?)
+          "content" => lines(value)?
+          "error" => std.json.encode(json(value)?)
+          _ => fail runner.Unsupported { reason: "chat tool result" }
+        }
+        let id = quoted(part, "id")?
+        out.push("{\"role\":\"tool\",\"tool_call_id\":$id,\"content\":$content}")
+      } else if role == "assistant" && kind == "tool-call" {
+        let id = quoted(part, "id")?
+        let name = quoted(part, "name")?
+        let args = std.json.encode(json(part.field("input")?)?)
+        calls.push("{\"id\":$id,\"type\":\"function\",\"function\":{\"name\":$name,\"arguments\":$args}}")
+      } else if (role == "user" || role == "assistant") && kind == "text" {
+        hasText = true
+        text.push(part.field("text")?.as_str()?)
+      } else { fail runner.Unsupported { reason: "chat message part" } }
+    }
+    if role == "tool" { continue }
+    if role != "user" && role != "assistant" { fail runner.Unsupported { reason: "chat role" } }
+    let content = if !hasText && !calls.is_empty() { "null" } else { std.json.encode(text) }
+    let extra = if calls.is_empty() { "" } else { ",\"tool_calls\":[${std.text.join(calls, ",")}]" }
+    out.push("{\"role\":\"$role\",\"content\":$content$extra}")
+  }
+  std.text.join(out, ",")
+}
+
+/// Lower a validated runner.request.primary LLMRequest, without HTTP metadata.
+pub fn body(input: str) -> str fails { std.json.Bad, runner.Unsupported } {
+  let doc = std.json.Cursor.new(input)
+  let model = doc.field("model")?
+  let api = model.field("api")?
+  if api.field("name")?.as_str()? != "chat-completions" || json(model.field("auth")?)? != r#"{"type":"none"}"# {
+    fail runner.Unsupported { reason: "expected host-authenticated chat model" }
+  }
+  let id = quoted(model, "id")?
+  let provider = model.field("provider")?.as_str()?
+  let url = api.field("baseURL")?.as_str()?
+  let defs = doc.field("tools")?
+  let tools = Vec.new<str>()
+  while defs.next_elem()? is .Some(tool) {
+    if tool.field("type")?.as_str()? != "tool" { fail runner.Unsupported { reason: "chat tool" } }
+    let name = quoted(tool, "name")?
+    let desc = quoted(tool, "description")?
+    let params = json(tool.field("inputSchema")?)?
+    tools.push("{\"type\":\"function\",\"function\":{\"name\":$name,\"description\":$desc,\"parameters\":$params,\"strict\":false}}")
+  }
+  let history = messages(doc)?
+  let out = "{\"model\":$id,\"messages\":[$history]"
+  if !tools.is_empty() || history.contains("\"tool_calls\":") || history.contains("\"role\":\"tool\"") {
+    out.push(",\"tools\":[${std.text.join(tools, ",")}]")
+  }
+  out.push(",\"stream\":true,\"stream_options\":{\"include_usage\":true}")
+  if doc.opt_u64("maxTokens")? is .Some(limit) {
+    out.push(",\"max_completion_tokens\":$limit")
+  }
+  if provider == "openai" || provider == "azure" || url.contains("api.openai.com") || url.contains(".openai.azure.com") || url.contains(".cognitiveservices.azure.com") || url.contains(".services.ai.azure.com") {
+    out.push(",\"store\":false")
+  }
+  out.push("}")
+  out
+}
