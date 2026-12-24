@@ -1,0 +1,52 @@
+namespace runner.provider
+
+layer CheckLive: Publications {
+  fn publish(row: runner.Publication) {
+    assert row.kind != "session.step.streamed"
+  }
+}
+
+test "live events are drained before settlement, even past finish" {
+  provide { Probe, CheckLive } {
+    let call = Prepared { request: r#"{"messages":[]}"#, options: .Some("{}"), context: .Some(7) }
+    let stream = runner.begin(metadata())?
+    let exit = pump(mut stream, call)?
+    assert exit is .Eof
+    assert runner.drain(mut stream).is_empty()
+    let policy = runner.retry.make()
+    let result = runner.finish(mut stream, "{}", mut policy)?
+    assert !result.events.is_empty()
+    assert result.events[0].kind == "session.text.ended"
+  }
+}
+
+layer OneEvent: AI {
+  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 { 0 }
+  fn pull(mut handle: u64) -> Read {
+    assert handle == 0
+    handle = 1
+    .Event(r#"{"type":"text-start","id":"t"}"#)
+  }
+  fn close(handle: u64) { assert handle == 1 }
+}
+
+layer RefusePublication: Publications {
+  fn publish(row: runner.Publication) fails { runner.Unsupported } {
+    assert row.kind == "session.step.started"
+    fail runner.Unsupported { reason: "sink stopped" }
+  }
+}
+
+test "a publication failure closes the source without another read" {
+  provide { OneEvent, RefusePublication } {
+    let stream = runner.begin(metadata())?
+    let result = try { pump(mut stream, Prepared { request: "{}" })? } catch {
+      runner.Unsupported { reason } => {
+        assert reason == "sink stopped"
+        return
+      }
+      _ => ?
+    }
+    assert false
+  }
+}
