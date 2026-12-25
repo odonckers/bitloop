@@ -8,30 +8,35 @@ entry point.
 
 ## Build and check
 
-Use Blood 0.0.22, Clang 19, libcurl development headers, Python 3.11+ and
-Bun 1.4.4 on Linux. Run from a clean Heme checkout. The build stages the
-committed runner and the pinned adapters in a temporary workspace. It makes
-the curl service public in that workspace and permits its FFI dependency.
+On Linux use Blood 0.0.22, Clang 19, libcurl development headers with
+curl_easy_header and Python 3.11+. The reference also needs Bun 1.4.4.
+Run from a clean checkout. [stage.sh](stage.sh) archives HEAD and fetches
+missing adapter commits from odonckers/heme. Only the staged workspace
+exposes Curl and grants the ACP package access to its FFI.
 
 ```sh
 set -eu
-git fetch origin 5b75f284d622fc70b12a3e6889317ff896b01575 \
-  413b54ada6a7f8ea773f967f8b939796db901df1 \
-  8d92421a4a5e648f651605d3aa3013bb2bc01472 \
-  78797acf45f490bbacde7c647669aab6f3596f9b
 lab=$(mktemp -d)
-(cd runner && blood check && blood test --engine vm && blood test --engine native)
-bash runner/runtime/joint.sh
 bash runner/runtime/build.sh "$lab/heme"
 python3 -B runner/runtime/http_test.py "$lab/heme"
-pin=1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
-git init -q "$lab/reference"
-git -C "$lab/reference" fetch --depth=1 https://github.com/odonckers/opencode.git "$pin"
-git -C "$lab/reference" checkout -q --detach "$pin"
-git -C "$lab/reference" fetch --depth=1 https://github.com/anomalyco/opencode.git "$pin"
-test "$(git -C "$lab/reference" rev-parse FETCH_HEAD)" = "$pin"
-(cd "$lab/reference" && bun install --frozen-lockfile --ignore-scripts)
-python3 -B runner/runtime/compare.py "$lab/reference"
+(cd runner && blood check && blood test --engine vm && blood test --engine native)
+bash runner/runtime/joint.sh
+```
+
+To include the botd ACP bridge and compare the runner against OpenCode,
+continue in the same shell.
+
+```sh
+checkout_pin() {
+  git init -q "$lab/$1"
+  git -C "$lab/$1" fetch --depth=1 "https://github.com/odonckers/$1.git" "$2"
+  git -C "$lab/$1" checkout -q --detach "$2"
+}
+checkout_pin botd bfc9afd525db26359c2cf55927ef7ab83fca6ee2
+python3 -B runner/runtime/http_test.py "$lab/heme" "$lab/botd"
+checkout_pin opencode 1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
+(cd "$lab/opencode" && bun install --frozen-lockfile --ignore-scripts)
+python3 -B runner/runtime/compare.py "$lab/opencode"
 ```
 
 ## Contract
@@ -46,8 +51,12 @@ accepts host-provided HEME_CHAT_TOKEN separately for HTTPS. Tests use
 unauthenticated IPv4 loopback only. Never put a credential in the model,
 prompt, URL, ACP input or command arguments.
 
+A literal slash or a slash followed by whitespace is text. A leading
+slash command such as /help returns -32602 before any provider request.
+
 Set watchStdin for a duplex client that keeps stdin open during the request.
 Only session/cancel notifications are supported while the model is streaming.
+A matching session/cancel also interrupts pending approval.
 The alternate cancelFD3 option lets a supervisor interrupt a blocked transfer
 through descriptor 3. The two flags are mutually exclusive. With read enabled,
 wait for session/request_permission before sending the matching once or
@@ -76,12 +85,14 @@ The differential driver executes the pinned SessionRunner scenarios with
 TestLLM stimuli. An independent prompt supplies settings and external
 observations. The comparison checks the entire request, publication and
 exit byte stream, including final newlines. The HTTP test separately checks
-ACP frames and requests through the linked libcurl transport. It does not
-establish byte parity for HTTP errors or all ACP output.
+ACP frames and requests through the linked libcurl transport. The optional botd test
+uses open_env, a fresh modeless session and synthetic request_resolved
+rows to approve or reject a read. It also cancels during approval.
+This does not establish byte parity for HTTP errors or all ACP output.
 
 Unqualified areas include parallel tool fibers, scheduling before provider EOF,
 retained large outputs, compaction, full context recovery, hooks beyond
 identity, retry interruption during sleep, location handoff, persistent
-grants, multiple prompts, real providers, Mac and botd supervision. The
+grants, multiple prompts, real providers, Mac and full daemon supervision. The
 library handles deferred serial tool completion. The host must only advertise
 tools it can execute. No Codex adapter or Wire changes are included.

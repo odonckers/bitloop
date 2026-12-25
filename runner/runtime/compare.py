@@ -9,7 +9,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "outer"))
-from session_compare import FORK, TURNS, export, extra_case, output, probe
+from session_compare import FORK, export, extra_case, output, probe
 
 
 def compact(data):
@@ -57,16 +57,14 @@ def verify(source, work):
     assert not output(source, "git", "status", "--porcelain")
     assert (source / "LICENSE").read_bytes() == (HERE.parent / "LICENSE.opencode").read_bytes()
     os.environ.update(HOME=str(work), TMPDIR=str(work))
-    export(work, TURNS, "compatibility/opencode")
+    # Same fixture tree as the original capture, including in a shallow clone.
+    tree = output(HERE, "git", "rev-parse", "HEAD:compatibility/opencode")
+    assert tree == "74eb3452a19b1021e9c1a4de6151cbc8b90de13a"
+    export(work, "HEAD", "compatibility/opencode")
     oracle = work / "compatibility/opencode"
     package = work / "runner"
-    for path in HERE.parent.rglob("*.blood"):
-        if not path.is_file() or ".blood" in path.parts or "acp" in path.parts:
-            continue
-        dest = package / path.relative_to(HERE.parent)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(path, dest)
-    shutil.copy(HERE / "driver.blood.in", package / "runtime/driver.blood")
+    export(work, "HEAD", "runner")
+    (package / "runtime/driver.blood.in").rename(package / "runtime/driver.blood")
     binary = work / "live"
     subprocess.run(["blood", "build", "runner.runtime.main", "-o", binary], cwd=package, check=True)
     actual = work / "fresh"
@@ -115,5 +113,7 @@ def verify(source, work):
 
 
 if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 2:
+        sys.exit("usage: python3 -B compare.py OPENCODE")
     with tempfile.TemporaryDirectory() as directory:
         verify(Path(sys.argv[1]).resolve(), Path(directory))
