@@ -1,0 +1,9 @@
+namespace runner.provider.chat
+
+fn sample() -> str {
+  r#"{"model":{"id":"local","provider":"local","api":{"name":"chat-completions","baseURL":"http://127.0.0.1:9009/v1","metadataKey":"openai"},"auth":{"type":"none"}},"system":[],"messages":[{"role":"user","content":[{"type":"text","text":"雪"}]}],"tools":[],"maxTokens":512}"#
+}
+
+test "chat request lowers local text without leaking route settings" {
+  assert body(sample())? == r#"{"model":"local","messages":[{"role":"user","content":"雪"}],"stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":512}"#
+}

@@ -1,0 +1,76 @@
+namespace runner.provider.chat
+
+fn validate(endpoint: str, token: str) fails { runner.Unsupported } {
+  for i in 0..token.len() {
+    if token.byte(i) <= 32 || token.byte(i) >= 127 { fail runner.Unsupported { reason: "invalid chat credential" } }
+  }
+  for i in 0..endpoint.len() {
+    if endpoint.byte(i) <= 32 || endpoint.byte(i) >= 127 { fail runner.Unsupported { reason: "chat URL encoding" } }
+  }
+  if endpoint.contains("@") || endpoint.contains("#") || endpoint.contains("?") || endpoint.contains("\\") || endpoint.ends_with("/") {
+    fail runner.Unsupported { reason: "chat base URL" }
+  }
+  if endpoint.starts_with("https://") && endpoint.len() > 8 && endpoint.byte(8) != 47 { return }
+  let prefix = "http://127.0.0.1:"
+  if !token.is_empty() || !endpoint.starts_with(prefix) { fail runner.Unsupported { reason: "chat requires HTTPS" } }
+  let end = prefix.len()
+  while end < endpoint.len() && endpoint.byte(end) != 47 { end += 1 }
+  let port = std.num.parse_u64(endpoint[prefix.len()..end]) ?? fail runner.Unsupported { reason: "chat loopback port" }
+  if port == 0 || port > 65535 { fail runner.Unsupported { reason: "chat loopback port" } }
+}
+
+fn invalid() -> str {
+  failure(r#"{"_tag":"InvalidOutput","message":"Invalid OpenAI Chat stream"}"#)
+}
+
+fn retryAfter(millis: str, seconds: str) -> Option<u64> {
+  for i in 0..2 {
+    let raw = if i == 0 { millis } else { seconds }
+    let n = std.num.parse_f64(raw.trim()) ?? continue
+    if !n.is_finite() { continue }
+    let value = if i == 0 { n } else { n * 1000.0 }
+    return .Some(std.num.min(9007199254740991.0, std.num.max(0.0, value.ceil())).to_u64())
+  }
+  .None
+}
+
+fn transportError(code: i32, delay: Option<u64>, retry: str) -> str {
+  if code == -5 { return failure(r#"{"_tag":"Network","message":"Certificate verify failed","code":"ERR_TLS_CERT_VERIFY","operation":"connect","transport":"http"}"#) }
+  if code == -4 { return invalid() }
+  if code == -3 { return failure(r#"{"_tag":"Timeout","message":"Chat transport timed out","scope":"chunk"}"#) }
+  if code > -1000 {
+    return failure(r#"{"_tag":"Network","message":"Chat transport failed","operation":"read","transport":"http"}"#)
+  }
+  let status = -1000 - code
+  classified(status, status, std.json.Cursor.new("{}"), delay, retry)
+}
+
+// Provider codes guide classification. Only the transport supplies http.status.
+fn classified(status: i32, hint: i32, err: std.json.Cursor, delay: Option<u64>, retry: str) -> str {
+  let tag = match hint {
+    401 | 403 => "Authentication"
+    402 => "QuotaExceeded"
+    413 => "PayloadTooLarge"
+    429 => "RateLimit"
+    x if x == 408 || x == 409 || (x >= 500 && x <= 599) => "Provider"
+    _ => if hint >= 300 { "InvalidRequest" } else { "Provider" }
+  }
+  let quota = hint == 402
+  let context = false
+  let rate = hint == 429
+  for key in ["code", "type", "status", "error_type"] {
+    let value = std.text.ascii_lower_str(err.str_or(key, "") ?? "")
+    if value == "context_length_exceeded" || value == "model_context_window_exceeded" { context = true }
+    if value == "insufficient_quota" { quota = true }
+    if value.contains("rate_limit") || value == "too_many_requests" { rate = true }
+  }
+  if context && hint < 500 { tag = "ContextOverflow" }
+  else if quota { tag = "QuotaExceeded" }
+  else if rate && tag != "Authentication" { tag = "RateLimit" }
+  let problem = if tag == "Provider" && hint == 0 { ",\"problem\":\"unknown\"" } else if tag == "Provider" { ",\"problem\":\"internal\"" } else { "" }
+  let headers = if retry == "true" || retry == "false" { "\"x-should-retry\":\"$retry\"" } else { "" }
+  if tag == "RateLimit" || tag == "Provider" || tag == "QuotaExceeded" {
+    if delay is .Some(ms) { problem.push(",\"retryAfterMs\":$ms") }
+  }
+  failure("{\"_tag\":\"$tag\",\"message\":\"Provider request failed with HTTP $status\",\"http\":{\"status\":$status,\"headers\":{$headers}}$problem}")
+}

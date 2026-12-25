@@ -1,0 +1,13 @@
+namespace runner.provider.chat
+
+test "chat loopback forwards the pinned text lifecycle through drain" {
+  provide { Loopback } {
+    let call = runner.provider.Prepared {
+      request: r#"{"model":{"id":"local","provider":"local","api":{"name":"chat-completions"},"auth":{"type":"none"}},"messages":[{"role":"user","content":[{"type":"text","text":"雪"}]}],"tools":[]}"#
+      options: .Some("{}")
+    }
+    let result = runner.provider.drain(call)?
+    assert result.events == r#"[{"type":"text-start","id":"text-0"},{"type":"text-delta","id":"text-0","text":"answer"},{"type":"text-end","id":"text-0"},{"type":"finish","reason":"stop","raw":"stop"}]"#
+    assert result.exit is .Success
+  }
+}

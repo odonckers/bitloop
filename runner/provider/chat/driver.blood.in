@@ -1,0 +1,29 @@
+namespace runner.provider.chat
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { runner.Unsupported, std.sys.IoError, std.Malformed } {
+  let args = std.os.args()
+  let bytes = std.bytes.Bytes.new()
+  while std.sys.Stdio.read_in_max(mut bytes, 4096)? != 0 {}
+  let request = bytes.to_str()?
+  let token = if args.len() > 1 && args[1] == "tls" { "synthetic-reflection" } else { "" }
+  let cancel: i32 = if args.len() > 1 && args[1] == "cancel" { 3 } else { -1 }
+  provide { Curl, Native(args[0], token, cancel, 77) } {
+    let id = runner.provider.AI.stream(request, .Some("{}"), .Some(77))?
+    defer runner.provider.AI.close(id)
+    loop {
+      match runner.provider.AI.pull(mut id)? {
+        .Event(event) => std.sys.Stdio.write_out("$event\n")?
+        .Eof => break
+        .Failed(error) => {
+          if args.len() > 1 && args[1] == "classify" {
+            let result = runner.errors.classify(error) ?? fail runner.Unsupported { reason: "classification" }
+            std.sys.Stdio.write_out("${result.retryable}\n")?
+          }
+          std.sys.Stdio.write_out("$error\n")?
+          break
+        }
+        .Interrupted(fiber) => { std.sys.Stdio.write_out("$fiber\n")?; break }
+      }
+    }
+  }
+}

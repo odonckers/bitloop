@@ -1,0 +1,133 @@
+namespace runner.provider.chat
+
+extern service Curl {
+  fn open(url: std.ffi.CStr, body: [u8], cancel: i32) -> u64 = "heme_chat_open"
+  fn header(handle: u64, line: std.ffi.CStr) -> i32 = "heme_chat_header"
+  fn response(handle: u64, name: std.ffi.CStr, mut bytes: [u8]) -> u64 = "heme_chat_response"
+  fn status(handle: u64) -> i32 = "heme_chat_status"
+  fn errorBytes(handle: u64, mut bytes: [u8]) -> u64 = "heme_chat_error"
+  fn read(handle: u64, mut bytes: [u8]) -> i32 = "heme_chat_read"
+  fn cancelled(handle: u64) -> i32 = "heme_chat_cancelled"
+  fn close(handle: u64) = "heme_chat_close"
+}
+
+priv fn header(handle: u64, name: str, value: str) needs { Curl } fails { runner.Unsupported } {
+  for i in 0..value.len() {
+    if value.byte(i) < 32 || value.byte(i) == 127 { fail runner.Unsupported { reason: "invalid chat header" } }
+  }
+  provide { std.mem.Arena } {
+    let line = std.ffi.CStr.from_str("$name: $value") ?? fail runner.Unsupported { reason: "invalid chat header" }
+    if Curl.header(handle, line) != 1 { fail runner.Unsupported { reason: "chat header allocation" } }
+  }
+}
+
+priv fn open(request: str, endpoint: str, token: str, cancel: i32) -> u64 needs { Curl } fails { runner.Unsupported, std.json.Bad } {
+  let doc = std.json.Cursor.new(request)
+  let api = doc.field("model")?.field("api")?
+  if api.field("baseURL")?.as_str()? != endpoint || api.field("metadataKey")?.as_str()? != "openai" {
+    fail runner.Unsupported { reason: "chat route mismatch" }
+  }
+  validate(endpoint, token)?
+  let payload = body(request)?
+  let h = provide { std.mem.Arena } {
+    let url = std.ffi.CStr.from_str("$endpoint/chat/completions") ?? fail runner.Unsupported { reason: "invalid chat URL" }
+    Curl.open(url, payload, cancel)
+  }
+  if h == 0 { fail runner.Unsupported { reason: "chat open" } }
+  errdefer Curl.close(h)
+  header(h, "Content-Type", "application/json")?
+  header(h, "Accept", "text/event-stream")?
+  if !token.is_empty() { header(h, "Authorization", "Bearer $token")? }
+  if doc.opt_field("http")? is .Some(http) {
+    let headers = http.field("headers")?
+    for key in ["x-opencode-session-id", "x-opencode-parent-session-id", "x-session-affinity", "X-Session-Id", "x-parent-session-id", "x-opencode-session", "User-Agent", "x-opencode-project", "x-opencode-client"] {
+      if headers.opt_str(key)? is .Some(value) { header(h, key, value)? }
+    }
+  }
+  h
+}
+
+struct Session {
+  transfer: u64 = 0
+  serial: u64 = 0
+  decoder: Decoder = Decoder {}
+}
+
+priv fn responseHeader(h: u64, name: std.ffi.CStr) -> str needs { Curl } {
+  let buf = std.bytes.Bytes.zeroed(64)
+  let size = Curl.response(h, name, mut buf.slice_mut(0, 64))
+  std.text.from_utf8_slice(buf.view_range(0, size)) ?? ""
+}
+
+priv fn httpFailure(h: u64, code: i32) -> str needs { Curl } {
+  let millis = responseHeader(h, c"retry-after-ms")
+  let seconds = responseHeader(h, c"retry-after")
+  let bytes = std.bytes.Bytes.zeroed(65536)
+  let size = Curl.errorBytes(h, mut bytes.slice_mut(0, 65536))
+  let raw = std.text.from_utf8_slice(bytes.view_range(0, size)) ?? ""
+  let doc = std.json.Cursor.new(raw)
+  let err = doc.field("error") ?? doc
+  let status = -1000 - code
+  classified(status, status, err, retryAfter(millis, seconds), responseHeader(h, c"x-should-retry"))
+}
+
+priv fn next(mut state: Session, fiber: u64) -> runner.provider.Read needs { Curl } fails { runner.Unsupported } {
+  let buf = std.bytes.Bytes.zeroed(16384)
+  loop {
+    let cancelled = Curl.cancelled(state.transfer)
+    if cancelled == -2 { return .Interrupted(fiber) }
+    if cancelled != 0 { return .Failed(transportError(-1, .None, "")) }
+    if !state.decoder.events.is_empty() {
+      let raw = state.decoder.events.remove(0) ?? fail runner.Unsupported { reason: "chat queue" }
+      return .Event(move raw)
+    }
+    if !state.decoder.error.is_empty() { return .Failed(state.decoder.error.clone()) }
+    if state.decoder.done { return .Eof }
+    let n = Curl.read(state.transfer, mut buf.slice_mut(0, 16384))
+    if n == -2 { return .Interrupted(fiber) }
+    if n <= -1000 { return .Failed(httpFailure(state.transfer, n)) }
+    if n < 0 { return .Failed(transportError(n, .None, "")) }
+    if n == 0 {
+      halt(mut state.decoder) ?? return .Failed(invalid())
+    } else {
+      state.decoder.status = Curl.status(state.transfer)
+      feed(mut state.decoder, buf.view_range(0, n.to_u64())) ?? {
+        state.decoder.done = true
+        state.decoder.error = invalid()
+      }
+    }
+  }
+}
+
+/// One host-pinned endpoint and one active stream per provision.
+/// Context identifies the interrupting fiber. The caller retains the cancellation fd.
+pub layer Native(endpoint: str, token: str, cancel: i32, fiber: u64): runner.provider.AI needs { Curl } {
+  let session: std.sync.Mutex<Session> = std.sync.Mutex.new(Session {})
+  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 fails { runner.Unsupported } {
+    if (options ?? "{}") != "{}" || (context ?? fiber) != fiber {
+      fail runner.Unsupported { reason: "chat options or context" }
+    }
+    session.with { mut state =>
+      if state.transfer != 0 { fail runner.Unsupported { reason: "chat already active" } }
+      state.transfer = open(request, endpoint, token, cancel) ?? fail runner.Unsupported { reason: "chat setup" }
+      state.serial += 1
+      state.serial
+    }
+  }
+  fn pull(mut handle: u64) -> runner.provider.Read fails { runner.Unsupported } {
+    let id = handle
+    session.with { mut state =>
+      if state.transfer == 0 || state.serial != id { fail runner.Unsupported { reason: "inactive chat" } }
+      next(mut state, fiber)?
+    }
+  }
+  fn close(handle: u64) {
+    session.with { mut state =>
+      if state.transfer != 0 && state.serial == handle {
+        Curl.close(state.transfer)
+        state.transfer = 0
+        state.decoder = Decoder {}
+      }
+    }
+  }
+}
