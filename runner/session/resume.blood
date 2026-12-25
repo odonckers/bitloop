@@ -1,0 +1,87 @@
+namespace runner.session
+
+priv fn assistant(row: std.json.Cursor, target: std.json.Cursor, current: str) -> str
+    fails { std.json.Bad, std.Malformed, runner.outer.InvalidRecording } {
+  if row.get_field("error")?.is_some() || row.field("finish")?.as_str()? != "stop" {
+    fail runner.outer.InvalidRecording { reason: "expected completed text reply" }
+  }
+  let model = row.field("model")?
+  let recorded = row.str_or("credentialID", "")?
+  let provider = target.field("provider")?.as_str()?
+  let replay = model.field("id")?.as_str()? == target.field("id")?.as_str()? &&
+    model.field("providerID")?.as_str()? == provider &&
+    (recorded.is_empty() || current.is_empty() || current == recorded)
+  let parts = Vec.new<str>()
+  let content = row.field("content")?
+  while content.next_elem()? is .Some(part) {
+    if part.field("type")?.as_str()? != "text" {
+      fail runner.outer.InvalidRecording { reason: "expected assistant text" }
+    }
+    let text = part.field("text")?.as_str()?
+    if text.is_empty() { continue }
+    let extra = ""
+    if replay {
+      if part.get_field("native")? is .Some(native) {
+        if !(native.kind()? is .Object) { fail runner.outer.InvalidRecording { reason: "invalid native state" } }
+        let key = std.json.encode(target.field("api")?.str_or("metadataKey", provider)?)
+        let value = std.text.from_utf8_slice(native.raw()?)?
+        extra = ",\"native\":{$key:$value}"
+      }
+    }
+    parts.push("{\"type\":\"text\",\"text\":${std.json.encode(text)}$extra}")
+  }
+  std.text.join(parts, ",")
+}
+
+priv fn user(row: std.json.Cursor) -> str fails { std.json.Bad, runner.outer.InvalidRecording } {
+  for key in ["files", "skills"] {
+    if row.get_field(key)? is .Some(items) {
+      let list = items
+      if list.next_elem()?.is_some() { fail runner.outer.InvalidRecording { reason: "expected plain prompt" } }
+    }
+  }
+  let text = row.field("text")?.as_str()?
+  if text.is_empty() { return "" }
+  "{\"type\":\"text\",\"text\":${std.json.encode(text)}}"
+}
+
+/// Admit one new prompt after complete text exchanges from Session.messages (newest first).
+pub fn resume(sessionID: str, inboxID: str, text: str, created: str, delta: str,
+    snapshot: str, target: std.json.Cursor, current: str) -> runner.outer.Session
+    fails { std.json.Bad, std.Malformed, runner.outer.InvalidRecording } {
+  let doc = std.json.Cursor.new(snapshot)
+  doc.skip_value()?
+  if !doc.at_end() { fail runner.outer.InvalidRecording { reason: "snapshot suffix" } }
+  let history = std.json.Cursor.new(snapshot)
+  if history.field("sessionID")?.as_str()? != sessionID {
+    fail runner.outer.InvalidRecording { reason: "session mismatch" }
+  }
+  let messages = history.field("messages")?
+  let ids = Map.new<str, bool>()
+  ids.insert(inboxID.clone(), true)
+  let pending = Vec.new<str>()
+  let reply = true
+  while messages.next_elem()? is .Some(row) {
+    let id = row.field("id")?.as_str()?
+    if id.is_empty() || ids.get_view(id).is_some() {
+      fail runner.outer.InvalidRecording { reason: "invalid message ID" }
+    }
+    ids.insert(id.clone(), true)
+    let role = row.field("type")?.as_str()?
+    if role != (if reply { "assistant" } else { "user" }) {
+      fail runner.outer.InvalidRecording { reason: "expected complete exchanges" }
+    }
+    let parts = if reply { assistant(row, target, current)? } else { user(row)? }
+    if !parts.is_empty() {
+      pending.push("{\"id\":${std.json.encode(id)},\"role\":\"$role\",\"content\":[$parts]}")
+    }
+    reply = !reply
+  }
+  if !reply { fail runner.outer.InvalidRecording { reason: "missing prompt" } }
+  let s = runner.outer.admit(sessionID, inboxID, text, created, delta)?
+  let prompt = s.messages[0].clone()
+  s.messages = []
+  while pending.try_pop() is .Some(message) { s.messages.push(message.clone()) }
+  s.messages.push(prompt)
+  move s
+}

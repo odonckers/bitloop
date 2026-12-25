@@ -1,0 +1,16 @@
+namespace runner.session
+
+pub fn main() needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, runner.outer.InvalidRecording } {
+  let bytes = std.bytes.Bytes.new()
+  while std.sys.Stdio.read_in(mut bytes)? > 0 {}
+  let line = bytes.into_str()?
+  let input = std.json.Cursor.new(line)
+  let id = input.field("id")?.as_str()?
+  let text = input.field("text")?.as_str()?
+  let context = std.text.from_utf8_slice(input.field("context")?.raw()?)?
+  let snapshot = std.text.from_utf8_slice(input.field("snapshot")?.raw()?)?
+  let s = resume("ses_runner_test", id, text, "1970-01-01T00:00:00.000Z", "{}", snapshot, input.field("context")?.field("model")?,
+    input.str_or("credentialID", "")?)?
+  std.sys.Stdio.write_out(runner.outer.nextRequest(mut s, context)?)?
+}

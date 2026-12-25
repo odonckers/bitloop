@@ -1,0 +1,21 @@
+namespace runner.session
+
+test "resume publishes only the new admission and accepts a returning stream" {
+  let context = r#"{"model":{"id":"m","provider":"p","api":{}},"system":[],"tools":[],"maxTokens":20,"http":{},"affinity":"s"}"#
+  let target = std.json.Cursor.new(context).field("model")?
+  let history = r#"{"sessionID":"s","messages":[{"type":"assistant","id":"a","finish":"stop","model":{"id":"m","providerID":"p"},"content":[{"type":"text","text":""},{"type":"text","text":"ok","native":{"item":"private"}}]},{"type":"user","id":"u","text":"hello"}]}"#
+  let s = resume("s", "next", "again", "1970-01-01T00:00:00.000Z", "{}", history, target, "")?
+  assert s.replay.events.len() == 3
+  let request = runner.outer.nextRequest(mut s, context)?
+  let messages = std.json.Cursor.new(request).field("messages")?
+  assert messages.index(1)?.field("content")?.index(0)?.field("native")?.field("p")?.field("item")?.as_str()? == "private"
+  assert messages.index(2)?.field("id")?.as_str()? == "next"
+  let stop = r#"{"sessionID":"s","assistantMessageID":"reply","agent":"build","clock":0,"model":{"id":"m","providerID":"p"},"cost":[],"events":[{"type":"text-start","id":"t"},{"type":"text-delta","id":"t","text":"yes"},{"type":"text-end","id":"t"},{"type":"finish","reason":"stop"}]}"#
+  runner.outer.acceptAttempt(mut s, runner.outer.Tape { input: stop }, Option.None)?
+  assert std.json.Cursor.new(s.exit).field("_tag")?.as_str()? == "Success"
+  let refused = try {
+    let _ = resume("s", "u", "again", "1970-01-01T00:00:00.000Z", "{}", history, target, "")?
+    false
+  } catch { runner.outer.InvalidRecording { .. } => true, _ => ? }
+  assert refused
+}
