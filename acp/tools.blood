@@ -1,0 +1,100 @@
+// OpenCode packages/cli/src/acp/{permission,tool,translate}.ts, MIT.
+namespace acp
+
+struct Call { id: str = "", input: str = "{}", path: str = "" }
+
+fn locations(cwd: str, path: str) -> str fails { Invalid } {
+  if path.is_empty() { return "[]" }
+  if path == "." || path == ".." || path.contains("/") { fail Invalid {} }
+  let full = if cwd == "/" { "/$path" } else { "$cwd/$path" }
+  let file = std.json.encode(full)
+  "[{\"path\":$file}]"
+}
+
+fn pending(call: Call, cwd: str, title: str) -> str fails { Invalid } {
+  let id = std.json.encode(call.id)
+  let name = std.json.encode(title)
+  let loc = locations(cwd, call.path)?
+  let input = call.input
+  "\"toolCallId\":$id,\"name\":\"read\",\"title\":$name,\"kind\":\"read\",\"status\":\"pending\",\"locations\":$loc,\"rawInput\":$input"
+}
+
+fn tool_update(mut call: Call, session: str, cwd: str, row: runner.Publication)
+    needs { std.sys.Stdio } fails { Invalid, std.json.Bad, std.Malformed, std.sys.IoError } {
+  let data = std.json.Cursor.new(row.data)
+  if data.field("sessionID")?.as_str()? != session { fail Invalid {} }
+  let id = data.field("id")?.as_str()?
+  let key = std.json.encode(id)
+  let update = "\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":$key"
+  if row.kind == "session.tool.input.started" {
+    if !call.id.is_empty() || data.field("name")?.as_str()? != "read" { fail Invalid {} }
+    call.id = id.clone()
+    let fields = pending(call, cwd, "read")?
+    update = "\"sessionUpdate\":\"tool_call\",$fields"
+  } else if id != call.id { fail Invalid {} }
+  else if row.kind == "session.tool.called" {
+    call.input = raw(data.field("input")?)?
+    call.path = data.field("input")?.field("path")?.as_str()?
+    let loc = locations(cwd, call.path)?
+    let input = call.input
+    update.push(",\"status\":\"in_progress\",\"kind\":\"read\",\"title\":\"read\",\"locations\":$loc,\"rawInput\":$input")
+  } else if row.kind == "session.tool.success" || row.kind == "session.tool.failed" {
+    let loc = locations(cwd, call.path)?
+    let output = ""
+    let text = ""
+    let meta = if data.get_field("metadata")? is .Some(m) { raw(m)? } else { "{}" }
+    if row.kind == "session.tool.success" {
+      update.push(",\"status\":\"completed\",\"locations\":$loc")
+      text = std.json.encode(data.field("content")?.index(0)?.field("text")?.as_str()?)
+      output = "{\"metadata\":$meta}"
+    } else {
+      let input = call.input
+      update.push(",\"status\":\"failed\",\"kind\":\"read\",\"title\":\"read\",\"locations\":$loc,\"rawInput\":$input")
+      text = std.json.encode(data.field("error")?.field("message")?.as_str()?)
+      output = "{\"metadata\":$meta,\"error\":$text}"
+    }
+    update.push(",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":$text}}],\"rawOutput\":$output")
+    call = Call {}
+  } else { return }
+  let sid = std.json.encode(session)
+  send("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":$sid,\"update\":{$update}}}")?
+}
+
+pub layer Approval(request: str, cwd: str, permission: str): runner.tools.native.Host needs { Input, std.sys.Stdio } {
+  fn request_id() -> str { permission.clone() }
+  fn publish(event: str) fails { runner.tools.Unsupported } {
+    validate(event, request, permission) ?? fail runner.tools.Unsupported { reason: "unmatched permission event" }
+  }
+  fn wait(id: str) -> Option<str> fails { runner.tools.Unsupported } {
+    if id != permission { fail runner.tools.Unsupported { reason: "unmatched permission" } }
+    wait_read(request, cwd, id) ?? fail runner.tools.Unsupported { reason: "invalid permission response" }
+  }
+}
+
+fn validate(event: str, request: str, permission: str) fails { Invalid, std.json.Bad } {
+  let row = std.json.Cursor.new(event).field("publish")?
+  let kind = row.index(0)?.field("type")?.as_str()?
+  let data = row.index(1)?
+  let snapshot = std.json.Cursor.new(request)
+  let key = if kind == "permission.replied" { "requestID" } else { "id" }
+  if data.field(key)?.as_str()? != permission ||
+      data.field("sessionID")?.as_str()? != snapshot.field("sessionID")?.as_str()? { fail Invalid {} }
+  if kind == "permission.replied" { return }
+  if kind != "permission.asked" || data.field("action")?.as_str()? != "read" ||
+      data.field("source")?.field("id")?.as_str()? != snapshot.field("call")?.field("id")?.as_str()? { fail Invalid {} }
+}
+
+fn wait_read(request: str, cwd: str, id: str) -> Option<str>
+    needs { Input, std.sys.Stdio } fails { std.json.Bad, std.Malformed, std.sys.IoError, Invalid } {
+  let snapshot = std.json.Cursor.new(request)
+  let session = snapshot.field("sessionID")?.as_str()?
+  let tool = snapshot.field("call")?
+  if tool.field("name")?.as_str()? != "read" { fail Invalid {} }
+  let input = tool.field("input")?
+  let call = Call { id: tool.field("id")?.as_str()?, input: raw(input)?, path: input.field("path")?.as_str()? }
+  let fields = pending(call, cwd, call.path)?
+  let choice = ask(session, id, "{$fields}")?
+  if choice == "cancel" { return .None }
+  let key = std.json.encode(id)
+  .Some("{\"requestID\":$key,\"reply\":\"$choice\"}")
+}

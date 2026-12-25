@@ -1,0 +1,132 @@
+// OpenCode packages/cli/src/acp/{content,prompt}.ts. See ../runner/LICENSE.opencode.
+namespace acp
+
+fn prompt_text(params: std.json.Cursor) -> str fails { std.json.Bad, Invalid } {
+  let blocks = params.field("prompt")?
+  let text = ""
+  let first = true
+  while blocks.next_elem()? is .Some(block) {
+    unique_fields(block)?
+    if block.field("type")?.as_str()? != "text" || block.get_field("annotations")?.is_some() {
+      fail Invalid {}
+    }
+    if !first { text.push("\n") }
+    text.push(block.field("text")?.as_str()?)
+    first = false
+  }
+  if first || slash_command(text) { fail Invalid {} }
+  move text
+}
+
+fn publish(row: runner.Publication, session: str) needs { std.sys.Stdio }
+    fails { Invalid, std.json.Bad, std.sys.IoError } {
+  let data = std.json.Cursor.new(row.data)
+  if data.field("sessionID")?.as_str()? != session { fail Invalid {} }
+  let thought = row.kind == "session.reasoning.delta"
+  if !thought && row.kind != "session.text.delta" { return }
+  let kind = if thought { "agent_thought_chunk" } else { "agent_message_chunk" }
+  let message = data.field("assistantMessageID")?.as_str()?
+  if thought {
+    let ordinal = data.field("ordinal")?.as_u64()?
+    message.push(":reasoning:$ordinal")
+  }
+  let mid = std.json.encode(message)
+  let delta = std.json.encode(data.field("delta")?.as_str()?)
+  let sid = std.json.encode(session)
+  let chunk = "{\"sessionUpdate\":\"$kind\",\"messageId\":$mid,\"content\":{\"type\":\"text\",\"text\":$delta}}"
+  send("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":$sid,\"update\":$chunk}}")?
+}
+
+layer Sink(session: str, cwd: str, state: std.sync.Mutex<Call>): runner.provider.Publications needs { std.sys.Stdio } {
+  fn publish(row: runner.Publication) fails { runner.Unsupported } {
+    if row.kind.starts_with("session.tool.") {
+      state.with { mut call => tool_update(mut call, session, cwd, row) ?? fail runner.Unsupported { reason: "ACP tool" } }
+      return
+    }
+    acp.publish(row, session) ?? fail runner.Unsupported { reason: "ACP output" }
+  }
+}
+
+fn usage(tokens: std.json.Cursor) -> str fails { std.json.Bad } {
+  let input = tokens.field("input")?.as_u64()?
+  let output = tokens.field("output")?.as_u64()?
+  let thought = tokens.field("reasoning")?.as_u64()?
+  let cache = tokens.field("cache")?
+  let read = cache.field("read")?.as_u64()?
+  let write = cache.field("write")?.as_u64()?
+  let total = input + output + thought + read + write
+  let value = "{\"inputTokens\":$input,\"outputTokens\":$output,\"totalTokens\":$total"
+  if thought > 0 { value.push(",\"thoughtTokens\":$thought") }
+  if read > 0 { value.push(",\"cachedReadTokens\":$read") }
+  if write > 0 { value.push(",\"cachedWriteTokens\":$write") }
+  ",\"usage\":$value}"
+}
+
+fn response(turn: runner.runtime.Turn) -> str fails { Invalid, std.json.Bad } {
+  let exit = std.json.Cursor.new(turn.session.exit)
+  let stop = "end_turn"
+  let tokens = ""
+  for row in turn.session.replay.events {
+    let data = std.json.Cursor.new(row.data)
+    if row.kind == "session.step.ended" {
+      stop = "end_turn"
+      let finish = data.field("finish")?.as_str()?
+      if finish == "length" { stop = "max_tokens" }
+      if finish == "content-filter" { stop = "refusal" }
+    }
+    if row.kind == "session.step.failed" {
+      stop = "end_turn"
+      let error = data.field("error")?.field("type")?.as_str()?
+      if error == "provider.content-filter" { stop = "refusal" }
+      if error == "aborted" { stop = "cancelled" }
+    }
+    if row.kind == "session.usage.updated" { tokens = usage(data.field("tokens")?)? }
+  }
+  if exit.field("_tag")?.as_str()? == "Failure" {
+    let reason = exit.field("cause")?.field("reasons")?.index(0)?
+    if reason.field("_tag")?.as_str()? == "Interrupt" { stop = "cancelled" }
+    else if stop == "end_turn" { fail Invalid {} }
+  }
+  "{\"stopReason\":\"$stop\"$tokens,\"_meta\":{}}"
+}
+
+fn run_prompt(config: str, session: str, text: str) -> str
+    needs { std.sys.Stdio, runner.provider.AI, runner.runtime.Host }
+    fails { Invalid, std.json.Bad, std.Malformed, runner.Unsupported, runner.outer.InvalidRecording, runner.request.Unsupported } {
+  let host = std.json.Cursor.new(config)
+  let inbox = host.field("inboxID")?.as_str()?
+  let created = host.field("created")?.as_str()?
+  let delta = raw(host.field("delta")?)?
+  let turn = runner.runtime.open(runner.outer.admit(session, inbox, text, created, delta)?)
+  let state = std.sync.Mutex.new(Call {})
+  defer release(move state)
+  drive(mut turn, session, host.field("cwd")?.as_str()?, state)?
+  response(turn)?
+}
+
+fn release(move state: std.sync.Mutex<Call>) {
+  let _ = std.sync.Mutex.into_inner(move state)
+}
+
+fn drive(mut turn: runner.runtime.Turn, session: str, cwd: str, state: std.sync.Mutex<Call>)
+    needs { std.sys.Stdio, runner.provider.AI, runner.runtime.Host }
+    fails { std.json.Bad, std.Malformed, runner.Unsupported, runner.outer.InvalidRecording, runner.request.Unsupported } {
+  provide { Sink(session, cwd, state) } {
+    runner.runtime.run(mut turn)?
+  }
+}
+
+// prompt.ts tests /^\/(\S+)/ after ECMAScript trim. Inspect only the prefix.
+fn slash_command(text: str) -> bool {
+  let slash = false
+  for c in text.chars() {
+    let space = (c >= 9 && c <= 13) || c == 32 || c == 160 || c == 0x1680 ||
+      (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 ||
+      c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+    if slash { return !space }
+    if space { continue }
+    if c != 47 { return false }
+    slash = true
+  }
+  false
+}

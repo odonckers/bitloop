@@ -1,0 +1,85 @@
+namespace acp
+
+layer TestHost(settings: str, cwd: str, mode: str, count: std.sync.Atomic<u64>): runner.runtime.Host
+    needs { Input, std.sys.Stdio, runner.tools.Files } {
+  fn load(step: u64) -> runner.runtime.Loaded {
+    if mode == "read" {
+      let defs = runner.request.fileDefinition("read") ?? ""
+      let prefix = settings[..settings.len()-1]
+      return runner.runtime.Loaded { settings: "$prefix,\"tools\":{\"definitions\":[$defs]}}" }
+    }
+    let ctx: Option<u64> = if mode == "interrupt" { .Some(77) } else { .None }
+    runner.runtime.Loaded { settings: settings.clone(), context: ctx }
+  }
+  fn messageID() -> str {
+    let n = count.fetch_add(1, .Relaxed)
+    "msg_$n"
+  }
+  fn now() -> u64 { 0 }
+  fn random() -> f64 { 0.5 }
+  fn sleep(milliseconds: u64) { assert false }
+  fn snapshotReady() -> bool { false }
+  fn execute(request: str) -> runner.runtime.Execution fails { runner.Unsupported } {
+    provide { Approval(request, cwd, "per_1") } {
+      let policy = runner.permission.ToolPolicy { root: cwd.clone(), rules: "[]" }
+      let exit = runner.tools.native.execute(policy, request) ?? fail runner.Unsupported { reason: "native read" }
+      let cancelled = cancelled_exit(exit) ?? fail runner.Unsupported { reason: "invalid tool exit" }
+      if cancelled { return .Cancel(42) }
+      .Snapshot { exit, owner: 42, interruptor: .None }
+    }
+  }
+}
+
+layer ReadFirst: runner.provider.AI needs { runner.provider.AI } {
+  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 fails { runner.Unsupported } {
+    if request.contains("Read file note.txt") {
+      return runner.provider.AI.stream(request, options, context)?
+    }
+    assert request.contains(r#""text":"intro\n雪\n\"quoted\"""#)
+    100
+  }
+  fn pull(mut handle: u64) -> runner.provider.Read fails { runner.Unsupported } {
+    if handle < 100 { return runner.provider.AI.pull(mut handle)? }
+    handle += 1
+    match handle {
+      101 => .Event(r#"{"type":"tool-call","name":"read","id":"call_r","input":{"path":"note.txt"}}"#)
+      102 => .Event(r#"{"type":"finish","reason":"tool-calls"}"#)
+      103 => .Eof
+      _ => fail runner.Unsupported { reason: "past eof" }
+    }
+  }
+  fn close(handle: u64) {
+    if handle < 100 { runner.provider.AI.close(handle) }
+  }
+}
+
+fn connected(reader: std.sync.Mutex<Reader>, count: std.sync.Atomic<u64>)
+    -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.json.Bad, std.Malformed } {
+  let config = std.sys.Env.var("HEME_SESSION") ?? ""
+  let mode = std.sys.Env.var("MODE") ?? ""
+  let host = std.json.Cursor.new(config)
+  let cwd = host.field("cwd")?.as_str()?
+  let settings = raw(host.field("settings")?)?
+  provide { Pipe(reader), runner.tools.Local, TestHost(settings, cwd, mode, count), runner.provider.chat.Loopback } {
+    if mode == "read" { provide { ReadFirst } { return serve(config) } }
+    serve(config)
+  }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+  let reader = std.sync.Mutex.new(Reader {})
+  let count = std.sync.Atomic.new<u64>(0)
+  let status = connected(reader, count) ?? 1
+  let _ = std.sync.Mutex.into_inner(move reader)
+  status
+}
+
+fn cancelled_exit(exit: str) -> bool fails { std.json.Bad } {
+  let doc = std.json.Cursor.new(exit)
+  if doc.field("_tag")?.as_str()? != "Failure" { return false }
+  let reasons = doc.field("cause")?.field("reasons")?
+  let .Some(reason) = reasons.next_elem()? else { return false }
+  if reason.field("_tag")?.as_str()? != "Die" { return false }
+  let cancelled = reason.field("defect")?.field("_tag")?.as_str()? == "Permission.CancelledError"
+  cancelled && !reasons.next_elem()?.is_some()
+}

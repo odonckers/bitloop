@@ -1,0 +1,61 @@
+namespace acp
+
+fn raw(value: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed } {
+  std.text.from_utf8_slice(value.raw()?)?
+}
+
+fn request_id(rpc: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed, Invalid } {
+  let id = rpc.field("id")?
+  if !(id.kind()? is .Str) { let _ = id.as_i64()? }
+  raw(id)?
+}
+
+fn unsupported(id: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"Unsupported ACP request\"}}")?
+}
+
+enum Phase { Start, Initialized, Open, Done }
+
+fn dispatch(config: str) needs { Input, std.sys.Stdio, runner.provider.AI, runner.runtime.Host }
+    fails { Invalid, std.json.Bad, std.Malformed, std.sys.IoError } {
+  let phase = Phase.Start
+  let session = ""
+  while Input.next()? is .Some(line) {
+    let rpc = frame(line)?
+    let method = rpc.field("method")?.as_str()?
+    if method == "session/cancel" && !rpc.get_field("id")?.is_some() { continue }
+    let id = request_id(rpc)?
+    let params = rpc.field("params")?
+    unique_fields(params)?
+    if phase is .Start && method == "initialize" && params.field("protocolVersion")?.as_u64()? == 1 {
+      respond(id, r#"{"protocolVersion":1,"agentCapabilities":{}}"#)?
+      phase = .Initialized
+    } else if phase is .Initialized && method == "session/new" {
+      let host = std.json.Cursor.new(config)
+      let cwd = params.field("cwd")?.as_str()?
+      let servers = params.field("mcpServers")?
+      if !cwd.starts_with("/") || cwd != host.field("cwd")?.as_str()? ||
+          servers.next_elem()?.is_some() { unsupported(id)?; continue }
+      session = host.field("settings")?.field("session")?.field("id")?.as_str()?
+      if session.is_empty() { fail Invalid {} }
+      let sid = std.json.encode(session)
+      respond(id, "{\"sessionId\":$sid}")?
+      phase = .Open
+    } else if phase is .Open && method == "session/prompt" &&
+        params.field("sessionId")?.as_str()? == session {
+      let text = prompt_text(params) ?? { unsupported(id)?; continue }
+      let result = run_prompt(config, session, text) ?? {
+        send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Runner failed\"}}")?
+        fail Invalid {}
+      }
+      respond(id, result)?
+      phase = .Done
+    } else {
+      unsupported(id)?
+    }
+  }
+}
+
+pub fn serve(config: str) -> u8 needs { Input, std.sys.Stdio, runner.provider.AI, runner.runtime.Host } {
+  try { dispatch(config)?; 0 } catch { _ => 1 }
+}

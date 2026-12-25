@@ -1,0 +1,105 @@
+namespace acp
+pub struct Invalid {}
+pub struct Reader {
+  chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+  index: u64 = 0
+}
+
+fn Reader.next(mut reader: Reader) -> Option<str> needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, Invalid } {
+  let line = std.bytes.Bytes.new()
+  loop {
+    if reader.index == reader.chunk.len() {
+      reader.chunk.clear()
+      reader.index = 0
+      if std.sys.Stdio.read_in(mut reader.chunk)? == 0 {
+        if line.len() > 0 { fail Invalid {} }
+        return .None
+      }
+    }
+    let byte = reader.chunk.view_of()[reader.index]
+    reader.index += 1
+    if byte == 10 { return .Some(line.to_str()?) }
+    if line.len() >= 4194304 { fail Invalid {} }
+    line.push_byte(byte)
+  }
+}
+
+fn unique_fields(value: std.json.Cursor) fails { std.json.Bad, Invalid } {
+  let fields = value
+  let keys = Set.new<str>()
+  while fields.next_field()? is .Some(field) {
+    if !keys.insert(field.key_str()?) { fail Invalid {} }
+  }
+}
+
+fn check_frame(line: str) fails { std.json.Bad, Invalid } {
+  let frame = std.json.Cursor.new(line)
+  frame.skip_value()?
+  if !frame.at_end() || std.json.Cursor.new(line).field("jsonrpc")?.as_str()? != "2.0" {
+    fail Invalid {}
+  }
+}
+
+fn send(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  std.sys.Stdio.write_out("$line\n")?
+}
+
+fn respond(id: str, result: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")?
+}
+
+pub service Input {
+  fn next() -> Option<str> fails { Invalid }
+}
+
+pub layer Pipe(reader: std.sync.Mutex<Reader>): Input needs { std.sys.Stdio } {
+  fn next() -> Option<str> fails { Invalid } {
+    reader.with { mut r => r.next() ?? fail Invalid {} }
+  }
+}
+
+fn frame(line: str) -> std.json.Cursor fails { Invalid, std.json.Bad } {
+  check_frame(line)?
+  let value = std.json.Cursor.new(line)
+  unique_fields(value)?
+  value
+}
+
+fn answer(line: str, session: str, pending: str) -> str fails { Invalid, std.json.Bad } {
+  let rpc = frame(line)?
+  if rpc.get_field("method")?.is_some() {
+    let params = rpc.field("params")?
+    unique_fields(params)?
+    if rpc.field("method")?.as_str()? != "session/cancel" || rpc.get_field("id")?.is_some() ||
+        params.field("sessionId")?.as_str()? != session { fail Invalid {} }
+    return "cancel"
+  }
+  if rpc.field("id")?.as_str()? != pending || rpc.get_field("error")?.is_some() { fail Invalid {} }
+  let result = rpc.field("result")?
+  unique_fields(result)?
+  let outcome = result.field("outcome")?
+  unique_fields(outcome)?
+  let kind = outcome.field("outcome")?.as_str()?
+  if kind == "cancelled" { return "reject" }
+  if kind != "selected" { fail Invalid {} }
+  let id = outcome.field("optionId")?.as_str()?
+  if id == "once" { return id }
+  "reject"
+}
+
+fn ask(session: str, pending: str, tool: str) -> str
+    needs { Input, std.sys.Stdio } fails { Invalid, std.json.Bad, std.sys.IoError } {
+  let doc = std.json.Cursor.new(tool)
+  unique_fields(doc)?
+  doc.skip_value()?
+  if !doc.at_end() || pending.is_empty() { fail Invalid {} }
+  let allow = r#"{"optionId":"once","kind":"allow_once","name":"Allow once"}"#
+  let reject = r#"{"optionId":"reject","kind":"reject_once","name":"Reject"}"#
+  let sid = std.json.encode(session)
+  let id = std.json.encode(pending)
+  let params = "{\"sessionId\":$sid,\"toolCall\":$tool,\"options\":[$allow,$reject]}"
+  send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/request_permission\",\"params\":$params}")?
+  let .Some(line) = Input.next()? else { fail Invalid {} }
+  answer(line, session, pending)?
+}

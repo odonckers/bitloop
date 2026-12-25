@@ -1,0 +1,30 @@
+namespace acp
+
+test "preserve botd intro and arbitrary user text in order" {
+  let params = std.json.Cursor.new(r#"{"prompt":[{"type":"text","text":"intro"},{"type":"text","text":"雪\n\"quoted\""}]}"#)
+  assert prompt_text(params)? == "intro\n雪\n\"quoted\""
+}
+
+test "match one outstanding permission and only advertised choices" {
+  let line = r#"{"jsonrpc":"2.0","id":"p","result":{"outcome":{"outcome":"selected","optionId":"always"}}}"#
+  assert (answer(line, "s", "old") ?? "invalid") == "invalid"
+  assert answer(line, "s", "p")? == "reject"
+  let duplicate = r#"{"jsonrpc":"2.0","id":"p","id":"p","result":{"outcome":{"outcome":"selected","optionId":"once"}}}"#
+  assert (answer(duplicate, "s", "p") ?? "invalid") == "invalid"
+}
+
+test "cancel is a session notification and a cancelled choice is rejection" {
+  let cancel = r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}"#
+  assert answer(cancel, "s", "p")? == "cancel"
+  assert (answer(cancel, "other", "p") ?? "invalid") == "invalid"
+  let reply = r#"{"jsonrpc":"2.0","id":"p","result":{"outcome":{"outcome":"cancelled"}}}"#
+  assert answer(reply, "s", "p")? == "reject"
+}
+
+test "slash without a command name preserves the entire prompt" {
+  for text in ["/", "/ hello", "  /\tfoo", "/　hello"] {
+    let body = std.json.encode(text)
+    let input = "{\"prompt\":[{\"type\":\"text\",\"text\":$body}]}"
+    assert prompt_text(std.json.Cursor.new(input))? == text
+  }
+}
