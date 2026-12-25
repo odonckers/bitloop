@@ -1,7 +1,20 @@
 namespace runner.session
 
+priv fn busLine(event: runner.Publication) -> str {
+  let kind = event.kind
+  let definition = "{\"type\":\"$kind\",\"durability\":"
+  if kind == "session.usage.updated" || kind == "session.text.delta" {
+    definition.push("\"ephemeral\"}")
+  } else {
+    let second = kind == "session.instructions.updated"
+    let version: u64 = if second { 2 } else { 1 }
+    definition.push("\"durable\",\"durable\":{\"aggregate\":\"sessionID\",\"version\":$version}}")
+  }
+  "{\"publish\":[$definition,${event.data}]}\n"
+}
+
 pub fn main() needs { std.sys.Stdio }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad, runner.outer.InvalidRecording } {
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, runner.outer.InvalidRecording, runner.Unsupported } {
   let bytes = std.bytes.Bytes.new()
   while std.sys.Stdio.read_in(mut bytes)? > 0 {}
   let line = bytes.into_str()?
@@ -10,7 +23,19 @@ pub fn main() needs { std.sys.Stdio }
   let text = input.field("text")?.as_str()?
   let context = std.text.from_utf8_slice(input.field("context")?.raw()?)?
   let snapshot = std.text.from_utf8_slice(input.field("snapshot")?.raw()?)?
-  let s = resume("ses_runner_test", id, text, "1970-01-01T00:00:00.000Z", "{}", snapshot, input.field("context")?.field("model")?,
-    input.str_or("credentialID", "")?)?
-  std.sys.Stdio.write_out(runner.outer.nextRequest(mut s, context)?)?
+  let delta = std.text.from_utf8_slice(input.field("delta")?.raw()?)?
+  let s = resume("ses_runner_test", id, text, "1970-01-01T00:00:00.000Z", delta, snapshot,
+    input.field("context")?.field("model")?, input.str_or("credentialID", "")?)?
+  let request = runner.outer.nextRequest(mut s, context)?
+  if input.bool_or("requestOnly", false)? {
+    std.sys.Stdio.write_out(request)?
+    return
+  }
+  let sent = s.replay.events.len()
+  for event in s.replay.events { std.sys.Stdio.write_out(busLine(event))? }
+  std.sys.Stdio.write_out("{\"request\":$request}\n")?
+  let tape = std.text.from_utf8_slice(input.field("tape")?.raw()?)?
+  runner.outer.acceptAttempt(mut s, runner.outer.Tape { input: tape }, Option.None)?
+  for i in sent..s.replay.events.len() { std.sys.Stdio.write_out(busLine(s.replay.events[i]))? }
+  std.sys.Stdio.write_out("{\"exit\":${s.exit}}\n")?
 }

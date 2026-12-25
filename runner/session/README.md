@@ -13,6 +13,12 @@ only the new admission. Keep snapshots and requests private. Native state
 replays under the API metadata key or provider name when model and provider
 match and no two known credential IDs differ.
 
+As in [InstructionState.commit](https://github.com/odonckers/opencode/blob/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac/packages/core/src/session/instruction-state.ts#L37-L60),
+initial sync always publishes. Later syncs publish only for nonempty deltas.
+Set snapshot `initialInstructions` to true when no baseline exists, false
+otherwise. If omitted, only an empty history implies initial sync.
+Rendered instruction notices are outside this text-only scope.
+
 Storage, compaction, interrupted turns, tools, reasoning and ACP resume
 remain outside this entry point. The host must supply the entire history
 for the session and resolve the instruction delta.
@@ -30,5 +36,6 @@ python3 -B runner/session/compare.py "$OPENCODE"
 ```
 
 The differential runs three prompts through one SessionRunner with TestLLM.
-It compares each full request byte for byte against a fresh native process
-using stored messages and separately observed settings.
+Each fresh native process receives stored messages, separate settings and
+the same stream events. The comparison checks ordered publications (11, 10,
+10), requests and exits byte for byte, including newlines.

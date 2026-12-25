@@ -5,7 +5,14 @@ test "resume publishes only the new admission and accepts a returning stream" {
   let target = std.json.Cursor.new(context).field("model")?
   let history = r#"{"sessionID":"s","messages":[{"type":"assistant","id":"a","finish":"stop","model":{"id":"m","providerID":"p"},"content":[{"type":"text","text":""},{"type":"text","text":"ok","native":{"item":"private"}}]},{"type":"user","id":"u","text":"hello"}]}"#
   let s = resume("s", "next", "again", "1970-01-01T00:00:00.000Z", "{}", history, target, "")?
-  assert s.replay.events.len() == 3
+  assert s.replay.events.len() == 2
+  assert s.replay.events[0].kind == "session.inbox.enqueued"
+  assert s.replay.events[1].kind == "session.inbox.delivered"
+  let changed = resume("s", "next", "again", "1970-01-01T00:00:00.000Z",
+    r#"{"test/context":"removed"}"#, history, target, "")?
+  assert changed.replay.events.len() == 3
+  assert changed.replay.events[1].kind == "session.instructions.updated"
+  assert changed.replay.events[1].data == r#"{"sessionID":"s","delta":{"test/context":"removed"}}"#
   let request = runner.outer.nextRequest(mut s, context)?
   let messages = std.json.Cursor.new(request).field("messages")?
   assert messages.index(1)?.field("content")?.index(0)?.field("native")?.field("p")?.field("item")?.as_str()? == "private"
@@ -18,4 +25,15 @@ test "resume publishes only the new admission and accepts a returning stream" {
     false
   } catch { runner.outer.InvalidRecording { .. } => true, _ => ? }
   assert refused
+}
+
+test "initial instruction sync publishes even an empty delta" {
+  let target = std.json.Cursor.new("{}")
+  let fresh = r#"{"sessionID":"s","messages":[]}"#
+  let s = resume("s", "u", "hello", "1970-01-01T00:00:00.000Z", "{}", fresh, target, "")?
+  assert s.replay.events.len() == 3
+  assert s.replay.events[1].kind == "session.instructions.updated"
+  let stored = r#"{"sessionID":"s","messages":[],"initialInstructions":false}"#
+  let again = resume("s", "u", "hello", "1970-01-01T00:00:00.000Z", "{  }", stored, target, "")?
+  assert again.replay.events.len() == 2
 }

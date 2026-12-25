@@ -60,8 +60,10 @@ pub fn resume(sessionID: str, inboxID: str, text: str, created: str, delta: str,
   let ids = Map.new<str, bool>()
   ids.insert(inboxID.clone(), true)
   let pending = Vec.new<str>()
+  let hasHistory = false
   let reply = true
   while messages.next_elem()? is .Some(row) {
+    hasHistory = true
     let id = row.field("id")?.as_str()?
     if id.is_empty() || ids.get_view(id).is_some() {
       fail runner.outer.InvalidRecording { reason: "invalid message ID" }
@@ -79,6 +81,17 @@ pub fn resume(sessionID: str, inboxID: str, text: str, created: str, delta: str,
   }
   if !reply { fail runner.outer.InvalidRecording { reason: "missing prompt" } }
   let s = runner.outer.admit(sessionID, inboxID, text, created, delta)?
+  // InstructionState.commit skips unchanged observations after the baseline exists.
+  let initial = history.bool_or("initialInstructions", !hasHistory)?
+  let changes = std.json.Cursor.new(delta)
+  if !initial && !changes.next_field()?.is_some() {
+    for i in 0..s.replay.events.len() {
+      if s.replay.events[i].kind == "session.instructions.updated" {
+        let _ = s.replay.events.remove(i) ?? fail runner.outer.InvalidRecording { reason: "instruction sync" }
+        break
+      }
+    }
+  }
   let prompt = s.messages[0].clone()
   s.messages = []
   while pending.try_pop() is .Some(message) { s.messages.push(message.clone()) }
