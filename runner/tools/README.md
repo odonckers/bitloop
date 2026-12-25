@@ -1,5 +1,7 @@
 # Direct read and edit
 
+Use the [integrated check](#reproduction) to compare reads, edits and declined edits in disposable files. For foreground commands, see [native callbacks](native/README.md).
+
 `runner.tools` ports the local file branch of OpenCode's `Tool.Snapshot.execute`.
 It takes the runner's call after request preparation and returns the snapshot
 Exit before interaction filtering. It has no scheduler, grant store, shell,
@@ -83,28 +85,26 @@ operations for `load(file)` and `commit(file, text)`.
 
 ## Reproduction
 
-Run in a disposable directory outside both repositories. Use Blood 0.0.22,
-Clang 19, Bun 1.4.4, Python 3, GNU timeout and a populated Bun cache for the
-pinned lockfile. Set HEME to this checkout and BUN_CACHE to that cache.
+Complete the [OpenCode setup](../differential/README.md#prepare-opencode). In the same shell, from the Heme root, run the current package check.
 
 ```sh
-pin=1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
-git clone --no-checkout https://github.com/odonckers/opencode.git oracle
-git -C oracle checkout --detach "$pin"
-git -C oracle fetch --depth=1 https://github.com/anomalyco/opencode.git "$pin"
-test "$(git -C oracle rev-parse FETCH_HEAD)" = "$pin"
-(cd oracle && bun install --frozen-lockfile --ignore-scripts --offline --cache-dir "$BUN_CACHE" --filter @opencode/core)
-git -C "$HEME" fetch origin 5b75f284d622fc70b12a3e6889317ff896b01575 5a0bc47a94d505488716623694fca4e3c7c7ef72 245c1e68dc52653f702724cee03e0a6b655b2356 09c9749649f16f13972bf473a052449f0b338949
-bash "$HEME/runner/tools/verify.sh" oracle
+bash runner/tools/verify-integrated.sh "$fork"
 ```
 
-The verifier exports the pinned Heme runner, permission and request modules
+This stages request, permission and file binaries in a disposable home. SessionStep drives the comparison. It checks the native values before forwarding them. To isolate file behavior with pinned dependencies, run
+
+```sh
+git fetch --depth=1 https://github.com/odonckers/heme.git 5a0bc47a94d505488716623694fca4e3c7c7ef72 245c1e68dc52653f702724cee03e0a6b655b2356 09c9749649f16f13972bf473a052449f0b338949
+(cd "$lab" && bash "$root/runner/tools/verify.sh" "$fork")
+```
+
+The isolated verifier exports the pinned Heme runner, permission and request modules
 into a disposable package. It runs `blood check`, `blood test --engine vm`
 and `blood build runner.tools.main -o "$work/compare"`. The driver exists
 only in this package. Its pipes carry the exact arguments and replies for
 the two callbacks. They are test plumbing, outside the runner API.
 
-The oracle uses the pinned PR #8 permissions fixture and recorded events.
+The oracle uses the pinned permissions fixture and recorded events.
 It registers the actual read and edit plugins, calls the real snapshot, then
 restores the same files at the same paths for the native executable. Both
 sides invoke the fork's Permission service with deterministic IDs. The
@@ -122,7 +122,6 @@ step snapshots, output truncation and publication delivery are test boundaries.
 
 ### Isolated snapshot results
 
-- 36 VM tests across the combined package, including four new tool tests.
 - 36 direct comparisons, 30 permission operations and 52 permission
   publications. Cases cover same-path read/edit/read, pagination, empty and
   unterminated files, invalid arguments, missing files, identical and empty
@@ -135,7 +134,7 @@ step snapshots, output truncation and publication delivery are test boundaries.
 
 ## Remaining qualification
 
-- The integrated check in `bash runner/tools/verify-integrated.sh "$OPENCODE"` uses the current package. It stages the request, permission and file binaries in a disposable home. The pinned reference checkout, if separate, can be passed as the second argument. The native values are compared before being forwarded. The real SessionStep orchestrates this test. Verify live botd decision delivery and supervised filesystem effects separately.
+- Verify live botd decision delivery and supervised filesystem effects separately.
 - Qualify the full Blood session loop, parallel scheduling within a turn,
   locks, cancellation during writes, saved grants, retries and recovery.
 - Qualify non-ASCII, CRLF, BOM, media, directories, path recovery and name
@@ -145,6 +144,3 @@ step snapshots, output truncation and publication delivery are test boundaries.
   single changed physical line with at most four diff context lines per side.
 - Qualify arbitrary schema errors, hooks, alias repair, Code Mode, nested
   calls, durable execution and other tools independently.
-
-Rollback by omitting or reverting this cherry-pick. No production entrypoint,
-manifest, Rust fallback, Swift target or stored format changes.

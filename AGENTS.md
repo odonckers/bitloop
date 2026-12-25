@@ -2,13 +2,11 @@
 
 Follow [odonckers/conventions](https://github.com/odonckers/conventions) for the rules every odonckers repository shares. This file adds only this project's own.
 
-botd-loop is botd's own agent loop as a library: a conversation, a model provider and a loop that runs tool calls. [botd](https://github.com/odonckers/botd) runs its bots on it through its `botd-harness-botd` adapter, and any other program can link it.
+Start with the [offline replay](runner/README.md#reproduce). Keep the [OpenCode source pin and MIT notice](runner/README.md#source) and compare behavior against the original implementation. Preserve the [recordings](compatibility/opencode/README.md) and independent oracle tests. Use only synthetic inputs.
 
 Keep the published Rust crates `botd-loop` and `botd-loop-tools` as the fallback. Preserve the Swift product `BotdLoop` and binary target `BotdLoopFFI`.
 
-The future Blood worker `heme` runs under botd's supervision. Use [odonckers/opencode](https://github.com/odonckers/opencode) as the compatibility reference. The [reference turn](https://github.com/odonckers/botd/issues/201), [port](https://github.com/odonckers/botd/issues/202), [provider helper](https://github.com/odonckers/botd/issues/203) and [supervision tests](https://github.com/odonckers/botd/issues/204) are separate work.
-
-When the Blood package lands, follow [botd#195](https://github.com/odonckers/botd/issues/195). Reuse botd's checksum-verified Blood installer and run `blood check` and `blood test --engine vm` in the package directory alongside the existing CI checks.
+Follow [Bot D’s Blood package requirements](https://github.com/odonckers/botd/issues/195). Reuse botd’s checksum-verified installer and run `blood check` and `blood test --engine vm` in `runner/` alongside existing CI checks. Bot D supervises the worker and owns scheduling, grants, decisions and durable history.
 
 ## Rules
 
@@ -20,7 +18,16 @@ When the Blood package lands, follow [botd#195](https://github.com/odonckers/bot
 
 ## Commands
 
-- `cargo test --workspace --locked`: unit tests and the turn tests against a stub provider.
-- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --features botd-loop-ffi/bindgen --locked -- -D warnings`.
-- `crates/botd-loop-ffi/scripts/swift-bindings.sh` generates the Swift bindings on Linux or macOS; `crates/botd-loop-ffi/scripts/build-xcframework.sh` then `swift test` builds and tests the package on macOS.
-- To try a change in botd before it is published, point botd's workspace at this checkout with `[patch.crates-io]`.
+From the repository root, run the checks for each affected package.
+
+- For Blood, run the [recording checks](runner/README.md#compare-recordings), then [compare against OpenCode](runner/differential/README.md#run-from-heme). See [runner CI](.github/workflows/runner.yml) for the checksum-verified compiler and additional drivers.
+- For the Rust workspace, use rustup with [the pinned toolchain](rust-toolchain.toml). The turn tests use a local stub provider.
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --features botd-loop-ffi/bindgen --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+- For bindings and macOS tests, follow the [Swift build guide](crates/botd-loop-ffi/README.md#build).
+- To try a change in botd locally, point its workspace at this checkout with `[patch.crates-io]`.

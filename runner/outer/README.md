@@ -1,6 +1,6 @@
 # Recorded OpenCode session drain
 
-This slice replays local session transitions in Blood 0.0.22. It uses the parent runner and Blood std. The policy is created inside each logical runStep and reused only across attempts within that step.
+Use [whole-session comparison](#whole-session-comparison) to check the requests and final exit for one prompt. Use the [drain tests](#reproduce) to isolate transitions between steps. Each logical step owns a retry policy shared by its attempts.
 
 Both the [fork](https://github.com/odonckers/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac)
 and [upstream](https://github.com/anomalyco/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac)
@@ -61,41 +61,11 @@ An active drain rechecks the inbox after activation and stale settlement.
 
 ## Reproduce
 
-Run from the Heme root in a disposable workspace with Git, Python 3.12,
-Bun 1.4.4, Blood 0.0.22 and Clang on PATH. Only the fetches and locked
-install require network access. The Python driver borrows a manifest in a
-temporary directory, runs an instrumented copy of the pinned upstream tests
-and removes the copy. Keep the reference checkout clean.
+Complete the [OpenCode setup](../differential/README.md#prepare-opencode). In the same shell, from the Heme root, run the following. The extra Heme commit supplies isolated attempts.
 
 ```sh
-set -eu
-root=$PWD
-lab=$(mktemp -d "$root/../outer.XXXXXXXX")
-mkdir "$lab/home"
-export HOME="$lab/home"
-oracle=5b75f284d622fc70b12a3e6889317ff896b01575
-attempts=d362cc39e9054618e461de89175671d80e6c054f
-pin=1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
-git fetch origin "$oracle" "$attempts"
-git archive HEAD runner | tar xf - -C "$lab"
-git archive "$oracle" compatibility/opencode | tar xf - -C "$lab"
-cd "$lab"
-git init -q reference
-git -C reference fetch --depth=1 https://github.com/odonckers/opencode.git "$pin"
-git -C reference checkout -q --detach FETCH_HEAD
-(cd reference && bun install --frozen-lockfile --ignore-scripts --filter '@opencode/core')
-bash compatibility/opencode/capture.sh reference captured
-python3 compatibility/opencode/verify.py captured
-for flow in approved rejected; do
-  cmp "captured/$flow.jsonl" "compatibility/opencode/$flow.jsonl"
-done
-python3 "$root/runner/outer/compare.py" reference
-cd runner
-blood check
-blood test --engine vm
-blood test --engine native
-blood build -o ../attempt
-python3 compare.py ../attempt ../compatibility/opencode
+git fetch --depth=1 https://github.com/odonckers/heme.git d362cc39e9054618e461de89175671d80e6c054f
+(cd "$lab" && python3 -B "$root/runner/outer/compare.py" "$fork")
 ```
 
 The outer comparison runs 13 TestLLM scenarios and tests on each Blood
@@ -122,13 +92,11 @@ checked byte for byte. No full-session exit equivalence is claimed.
   assumes successful publication. No provider, permission or transport
   is invoked by the outer module.
 - Qualify the enclosing execution, usage and inbox events separately.
-  botd retains scheduling, grants, decisions and durable history. The Rust
-  and Swift fallbacks are untouched. Revert this slice before connecting a
-  caller, or detach that caller first after integration.
+  botd retains scheduling, grants, decisions and durable history. Discard an invalid recording and restart with a complete set of observations.
 
 ## Single-prompt session boundary
 
-Use this interface with the same parent pin as drain. Call
+Call
 `admit(sessionID, inboxID, text, created, delta)?` once with the trusted
 initial instruction delta as compact JSON and the admission time in ISO
 format. Read new `session.replay.events` in order. While `session.exit`
@@ -152,19 +120,17 @@ prepare, `runner/to-llm-message.ts` toolCall and completedResult,
 `session/execution.ts` drain, `run-coordinator.ts` interrupt and
 `packages/core/test/session-runner.test.ts:665–669` runPrompt. A successful
 exit returns the admitted item. The two interrupt IDs are runtime inputs.
-This slice does not allocate Effect fibers, perform I/O, authorize calls,
+This API does not allocate Effect fibers, perform I/O, authorize calls,
 or support arbitrary concurrent inbox arrivals, hosted tools, attachments
 or recovery during this session path. The general recorded drain remains
-available separately. Roll back the session commit before the original slice.
-Run the reproduction above with the current outer directory. The tests include the parent package and generated comparisons.
+available separately.
 
 ### Whole-session comparison
 
-With the same installed reference and pins as above, run from the disposable
-lab directory.
+Complete the [OpenCode setup](../differential/README.md#prepare-opencode). In the same shell, from the Heme root, run
 
 ```sh
-python3 -B "$root/runner/outer/session_compare.py" reference
+(cd "$lab" && python3 -B "$root/runner/outer/session_compare.py" "$fork")
 ```
 
 The native driver reads one line of test setup. It emits each complete request
@@ -181,7 +147,6 @@ separate prompt supplies the runtime observations. The fixture starts
 with value 1 and checks that the denied edit leaves it unchanged. Only
 the tape whose decision reply is reject receives the owner fiber ID and
 coordinator interruptor. A successful earlier read must reach request two.
-Reverting the driver fix removes this regression check.
 
 A separate TestLLM run uses a different prompt and observes the initial
 instruction delta, the six non-history fields of the first prepared request
@@ -191,4 +156,4 @@ exit values from the probe feed Blood. Fixture IDs, time, tool metadata
 and model ref follow the pinned turn.ts and parent comparator. This checks
 the session boundary with supplied prepared settings and local effects.
 It does not qualify independent prompt generation, provider transport,
-coordinator scheduling, live permissions or tool execution. CI passes a second argument for the clean, pinned Heme reference checkout. Only the current package is built. Revert the comparison commit to remove the driver.
+coordinator scheduling, live permissions or tool execution. CI passes a second argument for the clean, pinned Heme reference checkout. Only the current package is built.

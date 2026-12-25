@@ -1,15 +1,22 @@
 # OpenCode session reference
 
+Check the saved attempts and turns without building Heme. From the repository root run
+
+```sh
+python3 compatibility/opencode/verify.py
+```
+
+Success is silent. To compare actual runner output, [replay a denial](../../runner/README.md#reproduce).
+
 Both [odonckers/opencode](https://github.com/odonckers/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac)
 and [anomalyco/opencode](https://github.com/anomalyco/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac)
-resolved to `1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac`. The commit and tree
+point to `1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac`. The commit and tree
 are identical. [LICENSE.opencode](LICENSE.opencode) reproduces the MIT notice
 for the upstream fixture, public prompt material and code adapted here.
 
 ## Consume offline
 
-Copy this directory. Run `python3 verify.py` to check the six attempts and two
-turns with the standard library. No server or database is needed for consumers.
+Use Python 3 with its standard library. No server or database is needed for consumers.
 Use the bytes in Git as the expected output. Preserve object order, escaped
 newlines, IDs, stream boundaries, numbers and the final LF. No fields have
 been normalized after capture.
@@ -54,7 +61,7 @@ metadata, uses its fixture model and records inbox and usage events.
 
 ## Reproduce
 
-Run from this directory with Bash, Git, Python 3 and Bun 1.4.4 on PATH
+Run from `compatibility/opencode` with Bash, Git, diffutils, Python 3 and Bun 1.4.4 on PATH
 (Linux x86-64 tested). Only fetching source and installing locked dependencies
 need network access. The upstream recorded test uses its bundled cassette.
 No recorded provider output is copied into these artifacts.
@@ -74,6 +81,9 @@ bash capture.sh "$work/source" "$work/first"
 python3 verify.py "$work/first"
 bash capture.sh "$work/source" "$work/second"
 diff -r "$work/first" "$work/second"
+for item in read edit test stop denied last approved.jsonl rejected.jsonl; do
+  diff -r "$item" "$work/first/$item"
+done
 ```
 
 Use a fresh output path. Remove the disposable work directory after review.
@@ -112,8 +122,7 @@ Paths below are relative to packages/core at the pin.
 Still unqualified are production tools and policy sources, live providers,
 transport bytes, retry, cancellation beyond rejection, context limits,
 compaction, concurrent ordering, persistence across restarts and Blood parity.
-This test reference adds no runtime bridge. Existing Rust and Swift fallbacks
-remain unchanged. No ACP, Wire, scheduling or durable authority is implemented.
+This test reference adds no runtime bridge. No ACP, Wire, scheduling or durable authority is implemented.
 
 For updates, verify the new fork commit against upstream, review source and
 license changes, update the pin and fixture boundaries, then regenerate twice.

@@ -1,47 +1,55 @@
 # OpenCode runner preview
 
-This package ports a deterministic subset of [SessionStep.make().attempt](https://github.com/odonckers/opencode/blob/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac/packages/core/src/session/runner/step.ts) and [createStreamEventPublisher](https://github.com/odonckers/opencode/blob/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac/packages/core/src/session/runner/publish-stream-event.ts) to Blood. The fork and [upstream](https://github.com/anomalyco/opencode/commit/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac) share commit `1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac`. See the [MIT notice](LICENSE.opencode).
-
 ## Reproduce
 
-From the Heme root with Blood 0.0.22, Clang 16+ and Python 3, export the pinned reference artifact from this repository. No sibling checkout is required.
+Replay a denied edit from the **Heme repository root**. On Linux x86-64 use a shell, `mktemp`, `cmp`, `cat`, the Blood 0.0.22 SDK and a working native C toolchain (tested with Clang 19). Put `blood` and `clang` on PATH. Use a writable checkout and a temporary directory that allows execution. The build and trace stay in the directory created by `mktemp`.
+
+The checkout includes the input and expected output. Once the tools are installed this runs offline, without Python, Bun, a provider key, a daemon or a second checkout.
 
 ```sh
-set -eu
-pin=5b75f284d622fc70b12a3e6889317ff896b01575
-git fetch https://github.com/odonckers/heme.git "$pin"
-lab=$(mktemp -d)
-git archive "$pin" compatibility/opencode | tar xf - -C "$lab"
-cd runner
-blood check
-blood test --engine vm
-blood build -o "$lab/runner"
-python3 compare.py "$lab/runner" "$lab/compatibility/opencode"
+(
+  set -eu
+  lab=$(mktemp -d)
+  (cd runner && blood build -o "$lab/step")
+  case_dir=compatibility/opencode/denied
+  "$lab/step" < "$case_dir/input.json" > "$lab/actual.jsonl"
+  cmp "$case_dir/trace.jsonl" "$lab/actual.jsonl"
+  cat "$lab/actual.jsonl"
+)
 ```
 
-The native binary reads one complete `input.json` on stdin and writes JSONL on stdout. The tests compare raw bytes, including the final newline. They check read, edit, test, stop, denial and the last-step tool guard. To inspect one case, run `"$lab/runner" < "$lab/compatibility/opencode/read/input.json"`.
+The build may print its output path. Success means `cmp` stays silent and the trace ends in `Interrupt`. Look for `permission.replied` with `"reply":"reject"`, then `session.tool.failed` with `"executed":false`. The synthetic user declined the edit to `value.js`. No tool runs. A matching denial exits zero.
 
-[Whole-session verification](outer/README.md#whole-session-comparison) exercises the native request loop separately. It supplies independent initial settings and recorded external effects. Expected traces are read after the child exits. See the [incremental handoff](outer/incremental.md) for an externally delivered attempt.
+If the build fails, check `blood --version` and `clang --version`. For a versioned compiler set `BLOOD_CC` to its path. A parse error means the runner could not read the attempt. Feed it the complete `input.json`, including the recorded decision. If `cmp` reports a difference, check that the runner and fixtures come from the same checkout. Keep the expected bytes unchanged.
 
-The step comparator also checks the exact step publication spans in the four-request approved and single-request rejected session traces. It supplies the session fixture's IDs, model, clock and truncation metadata. It does not compare outer requests, history or session exits.
+## Compare recordings
 
-For independent differential testing use a clean disposable checkout of the pinned fork with Bun 1.4.4 and locked dependencies already installed. From this directory run
+Add Python 3 (standard library only) to check all cases. From the Heme root run
 
 ```sh
-R=$PWD
-(cd "$OPENCODE/packages/core" && RUNNER="$lab/runner" bun --no-install run - < "$R/oracles/step/compare.mjs")
-python3 -B oracles/step/held.py "$OPENCODE" "$lab/compatibility/opencode"
-bash provider/verify.sh "$OPENCODE" "$lab/compatibility/opencode"
-bash errors/verify.sh "$OPENCODE"
-python3 -B differential/check.py "$OPENCODE"
-python3 -B differential/check.py "$OPENCODE" --reasoning
-bash tools/verify-integrated.sh "$OPENCODE"
-(cd "$lab" && python3 -B "$R/outer/session_compare.py" "$OPENCODE")
+(
+  set -eu
+  lab=$(mktemp -d)
+  python3 compatibility/opencode/verify.py
+  cd runner
+  blood check
+  blood test --engine vm
+  blood build -o "$lab/step"
+  python3 compare.py "$lab/step" ../compatibility/opencode
+)
 ```
 
-The [portable differential suite](differential/README.md) runs 202 synthetic attempts twice. With both observations supplied all 202 match. Without them 191 match, eight need a metadata key and three need snapshot readiness. Those eleven must fail explicitly with empty stdout.
+Expect six complete matches and five publication matches ending with `rejected/denied`. The [fixture table](../compatibility/opencode/README.md#consume-offline) explains each outcome. The comparator checks raw JSONL including the final newline. For the two turns it supplies fixture IDs, model, clock and truncation metadata and checks only the step publications.
 
-The oracle invokes SessionStep and SessionRunnerRetry with scripted streams and a fixed clock. It compares complete JSONL byte strings. Updates require confirming the fork and upstream revisions, reviewing source and notice changes, and recapturing and rerunning the differential cases before changing the pins.
+- [Compare whole sessions](outer/README.md#whole-session-comparison) to include outer requests, history and exits.
+- [Run synthetic attempts against OpenCode](differential/README.md#run-from-heme) to test inputs beyond the recordings.
+- [Regenerate recordings](../compatibility/opencode/README.md#reproduce) to review a reference change.
+
+## Source
+
+This package ports a deterministic subset of [SessionStep.make().attempt](https://github.com/odonckers/opencode/blob/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac/packages/core/src/session/runner/step.ts) and [createStreamEventPublisher](https://github.com/odonckers/opencode/blob/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac/packages/core/src/session/runner/publish-stream-event.ts) to Blood. The fork and [upstream](https://github.com/anomalyco/opencode/commit/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac) share commit `1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac`. See the [MIT notice](LICENSE.opencode).
+
+For [direct comparisons](differential/README.md#check-step-and-permission-events), the test drivers run OpenCode itself with synthetic streams. Before changing the pin, review the source and notice, regenerate the recordings twice and rerun the differential tests.
 
 ## Incremental consumer
 
@@ -52,6 +60,8 @@ At EOF call `runner.finish(mut stream, exit, mut policy)`. Exit is compact JSON 
 For one deferred local tool, call `runner.hold(mut stream, request_id)` at EOF and drain through permission.asked. Suspend until botd responds. Forward a trusted compact `{"requestID":"per_edit","reply":"once"}` or reject through `runner.reply(mut stream, answer)`. Only true resumes a successful assertion. The host checks authority and supplies toolResult to finish, or supplies fiberId on a false reply. Cancellation retires the assertion without authorizing a tool. These functions own no transport or execution capability. The replay-only path accepts recorded tool outcomes independently for upstream fixtures with a direct callback.
 
 ## Scope
+
+`runner.main` reads one UTF-8 JSON input (up to 4 MiB) from stdin and writes publications and a terminal result as JSONL to stdout.
 
 `runner.attempt(input: str)` returns an `Attempt` with ordered `Publication` entries (`kind` and compact JSON `data`) and exactly one nonempty JSON string, `outcome` or `failure`. It fails with `std.json.Bad` or `runner.Unsupported` on invalid or unsupported input. Use validated, unique-key tapes. Input supplies session and assistant IDs, agent, model reference, clock, optional interrupt fiber ID, costs, last-step status, ordered provider events and the recorded decision and tool result where applicable. Messages are opaque. No prompt dispatch, provider calls, grants, tool execution, ACP or Wire code runs here.
 
@@ -64,22 +74,13 @@ For one deferred local tool, call `runner.hold(mut stream, request_id)` at EOF a
 
 ## Lint scope
 
-Run `blood lint` in this directory. The package entry is `runner.main`, the one-attempt JSONL executable. Lint exits 1 because 44 tested public functions are outside its production call graph. This is a real integration gap. The library exports remain available to separate hosts. No synthetic calls or lint exemptions are used.
-
-| Boundary | Exports outside the entry | Current consumers |
-| --- | ---: | --- |
-| Incremental step and provider | 13 | Provider drivers, held permission comparison and standalone diagnostic |
-| Outer | 15 | Session comparison, drain tests and integration callers |
-| Permission, request and files | 11 | Assertion, preparation and confined file drivers |
-| Retry and usage | 5 | Differential drivers and outer runner |
-
-The API advisories cover the positional arguments of `outer.admit` and `outer.interruptedWait`, and the move semantics of `retry.Policy`. Keep the existing calling signatures for now. The mutable policy carries counters across attempts of a single logical step. Avoid implicit copies that fork those counters.
+Run `blood lint` in `runner/`. Expect a nonzero status. The one-attempt entry point leaves public functions outside its call graph, including functions exercised by separate test drivers. Review `unwired_export` and API diagnostics independently of byte comparisons. Keep one mutable retry policy per logical step to avoid copying its counters.
 
 ## Qualification and rollback
 
-- [Provider](provider/README.md) qualifies deterministic TestLLM streams, with [pump](provider/pump.md) delivery before the next read. A live provider, transport, plugin effects, credentials and TLS remain external. [Error classification](errors/README.md) and [usage](usage.md) have their own differential checks.
-- [Direct tools](tools/README.md) exercise actual confined files in a separate disposable test with the Blood permission and request callbacks compared against their upstream counterparts. The standalone outer session comparator consumes recorded tool outcomes. Native filesystem execution under a supervised full session, general path safety, richer permissions and arbitrary tool grants still need qualification.
+- [Provider](provider/README.md) qualifies deterministic TestLLM streams, with [pump](provider/pump.md) delivery before the next read. The separate [Chat Completions adapter](provider/chat/README.md) tests loopback HTTP and TLS. Live provider behavior remains unverified. [Error classification](errors/README.md) and [usage](usage.md) have their own differential checks.
+- [Direct tools](tools/README.md) and [native callbacks](tools/native/README.md) exercise actual confined files in a separate disposable test with the Blood permission and request callbacks compared against their upstream counterparts. The standalone outer session comparator consumes recorded tool outcomes. Native filesystem execution under a supervised full session, general path safety, richer permissions and arbitrary tool grants still need qualification.
 - The separately staged [ACP lab](acp/README.md) runs one fixed TestLLM prompt under botd. The approved turn uses four model requests to read, edit, run the test and report the result. Each tool runs on synthetic files only after botd approves it. `Continue` keeps the prompt open. Only a successful outer session exit produces `end_turn`. General live ACP turns, HTTP MCP, durable recovery and native Codex remain unqualified.
 - [Update rehearsal](update/README.md) tests the pinned search change and restores the original source. It does not update the product pin.
 
-The standalone executable consumes one attempt. Concurrent tools, timer races, arbitrary metadata, live permission enforcement, cancellation while writing, recovery after a crash and a live outer session loop remain unqualified. Keep botd as the sole scheduler and durable decision authority. The released Rust and Swift paths remain unchanged. Roll back by omitting the experimental package.
+The standalone executable consumes one attempt. Concurrent tools, timer races, arbitrary metadata, live permission enforcement, cancellation while writing, recovery after a crash and a live outer session loop remain unqualified. Keep botd as the sole scheduler and durable decision authority. To stop replaying, discard the temporary build and trace. The replay changes no Bot D configuration.

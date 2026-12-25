@@ -1,8 +1,6 @@
 # Runner retry
 
-Blood 0.0.22, namespace `runner.retry`. This ports the session retry callback and
-the timing calculations around publication. It has no transport, persistence,
-provider, Rust or package dependency beyond Blood's standard library.
+Use `runner.retry` to decide whether to retry and how long to wait after publishing the event. The host supplies the clock, randomness and hooks and performs the wait.
 
 ## Source
 
@@ -78,25 +76,15 @@ supported domain. Use a fresh policy after aborting the turn.
 
 ## Reproduce
 
-Run from Heme's root with Blood 0.0.22, Clang 19 and Bun 1.4.4 on PATH
-(or set BLOOD_CC to the compiler). Use a writable disposable parent for WORK.
-Only the fetch and locked dependency installation need network access.
+Complete the [OpenCode setup](differential/README.md#prepare-opencode). From the Heme root in the same shell, run
 
 ```sh
+(
 set -eu
-src=$PWD/runner
-work=$(mktemp -d "${WORK:-$PWD/..}/retry.XXXXXXXX")
+src=$root/runner
+work=$(mktemp -d)
+(cd "$fork/packages/core" && bun --no-install run - "$work/input.ndjson" < "$src/oracles/retry/reference.mjs") > "$work/expected"
 cd "$work"
-mkdir home
-export HOME=$work/home
-pin=1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
-git init -q oracle
-git -C oracle fetch --depth=1 https://github.com/odonckers/opencode.git "$pin"
-git -C oracle checkout -q --detach "$pin"
-test "$(git -C oracle rev-parse HEAD)" = "$pin"
-(cd oracle && bun install --filter @opencode/core --frozen-lockfile --ignore-scripts)
-cp "$src/oracles/retry/reference.mjs" oracle/packages/core/retry-reference.mjs
-(cd oracle/packages/core && bun retry-reference.mjs "$work/input.ndjson") > expected
 blood new runner --lib
 cp "$src/retry.blood" "$src/retry_test.blood" runner/
 cp "$src/oracles/retry/main.blood.txt" runner/lib.blood
@@ -110,6 +98,7 @@ cd ..
 cmp expected actual
 wc -lc expected
 sha256sum expected actual
+)
 ```
 
 The Bun adapter executes the pinned `make`, `policy`, `decide` and `wait` using
@@ -120,7 +109,7 @@ pre-hook event when invoked, decision, then for true decisions the event
 type, payload and sleep duration. Compare stdout bytes directly. The drivers
 do not sort, parse back or normalize output.
 
-Nine Blood tests. The differential run covers 147 callbacks, 598 output lines,
+The differential run covers 147 callbacks, 598 output lines,
 49,591 bytes, SHA-256
 `95fc0ebfe43c1d7230c10a60201e98a7e7ddcc9086a74d6e7282bafbb8755d7b`.
 It includes both budgets, all certificate patterns, timeout suppression,
@@ -135,6 +124,4 @@ hook re-enablement and veto, delay caps, rounding and publication overrun.
   publication and remaining time. It performs no I/O or scheduling.
 - Qualify provider classification and the surrounding runner separately.
   Buffered and one-shot ModelRetry helpers are outside this callback.
-- Keep the existing Rust fallback until independent end-to-end qualification.
-  This unit changes no registration or manifest. Roll back by reverting its
-  commit before integration, or detach the caller first after integration.
+- If the comparison fails, check the policy lifetime and supplied timing inputs before changing the expected output.

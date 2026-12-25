@@ -44,23 +44,11 @@ would create a second request.
 
 The [fork](https://github.com/odonckers/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac)
 and [upstream](https://github.com/anomalyco/opencode/tree/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac)
-share the pin below. The [MIT notice](../../LICENSE.opencode) applies.
-Use Blood 0.0.22, Clang 19, Bun 1.4.4, Python 3 and GNU coreutils on Linux.
-Run from Heme in a disposable workspace.
+share the linked revision. The [MIT notice](../../LICENSE.opencode) applies.
+Complete the [OpenCode setup](../../differential/README.md#prepare-opencode). In the same shell, from the Heme root, run this check only on a disposable host. Approved synthetic shell cases launch real processes.
 
 ```sh
-set -eu
-pin=1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
-git fetch origin 5b75f284d622fc70b12a3e6889317ff896b01575
-lab=$(mktemp -d)
-git init -q "$lab/source"
-git -C "$lab/source" fetch --depth=1 https://github.com/odonckers/opencode.git "$pin"
-git -C "$lab/source" checkout -q --detach "$pin"
-git -C "$lab/source" fetch --depth=1 https://github.com/anomalyco/opencode.git "$pin"
-test "$(git -C "$lab/source" rev-parse FETCH_HEAD)" = "$pin"
-mkdir "$lab/home"
-(cd "$lab/source" && HOME="$lab/home" bun install --ignore-scripts --frozen-lockfile --filter @opencode/core)
-bash runner/tools/native/verify.sh "$lab/source"
+bash runner/tools/native/verify.sh "$fork"
 ```
 
 The file oracle uses the [original plugins and SessionStep](../README.md).

@@ -1,6 +1,6 @@
 # Runner permissions
 
-This port covers the local tool calls in the OpenCode reference turn. It preserves the distinction between a configured denial, which fails the tool, and a declined prompt, which can stop the step. The enclosing runner owns that mapping.
+[Replay a declined prompt](../README.md#reproduce) to see how a rejection interrupts a step. A configured denial fails the tool. The enclosing runner maps each result. Use the [permission tests](#reproduce-on-linux) to compare both paths with OpenCode.
 
 ## Sources
 
@@ -100,39 +100,27 @@ Use only for the recorded profile. A present build agent supplies the ordered ru
 
 The recorded API fails with `runner.permission.Unsupported` on unsupported shapes or noncanonical bytes, including unknown fields, save, metadata, partial globs and invalid replies. Callers must check the host profile separately and preserve errors. Never convert unsupported input to approval or strip fields to fit this profile.
 
-Before replacing the fallback, qualify each remaining boundary against upstream.
+The following cases need separate checks against upstream.
 
 - Exercise actual botd delivery, durable decisions, callback errors, interruption, session deletion, races and nested call routing. Current bus recordings assume successful publication.
 - Qualify saved grants, always with save and reevaluation, managed and unattended policy, hooks, missing sessions or agents, session overrides, full wildcard matching, path aliases and machine case rules.
 - Qualify generated IDs, other agents and actions, optional sources, metadata, broader JSON encodings and integration with the complete step and tool error handlers. The shared stop and last tapes contain no permission calls.
 
-Rollback by omitting or reverting this slice. Existing Rust and Swift entry points remain unchanged.
-
 ## Reproduce on Linux
 
-Use Blood 0.0.22, Clang 19, Bun 1.4.4, Git, Python 3, Bash and GNU coreutils.
-From Heme's root with a writable scratch parent, run
+Complete the [OpenCode setup](../differential/README.md#prepare-opencode). In the same shell, from the Heme root, run
 
 ```sh
-set -eu
-pin=1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
-git fetch origin 5b75f284d622fc70b12a3e6889317ff896b01575 \
-  bc9b852e4f0e2d9ab91dc7303ad7bb7feb65dee2 6fe28e50bf0a47cd96a0e498749f8b1da79f641b
-lab=$(mktemp -d "$PWD/../permission.XXXXXXXX")
-git init -q "$lab/source"
-git -C "$lab/source" fetch --depth=1 https://github.com/odonckers/opencode.git "$pin"
-git -C "$lab/source" checkout -q --detach "$pin"
-mkdir "$lab/home"
-(cd "$lab/source" && HOME="$lab/home" bun install --filter @opencode/core --frozen-lockfile --ignore-scripts)
-bash runner/permission/verify.sh "$lab/source"
-bash runner/permission/verify_files.sh "$lab/source"
+(cd "$lab" && bash "$root/runner/permission/verify.sh" "$fork")
+git fetch --depth=1 https://github.com/odonckers/heme.git bc9b852e4f0e2d9ab91dc7303ad7bb7feb65dee2 6fe28e50bf0a47cd96a0e498749f8b1da79f641b
+(cd "$lab" && bash "$root/runner/permission/verify_files.sh" "$fork")
 ```
 
 Both scripts check the pin and MIT notice, run `blood check`,
 `blood test --engine vm` and native builds, and remove their temporary packages.
-The first compares six PR #8 tapes and the original service trace (48 calls,
+The first compares six recorded attempts and the original service trace (48 calls,
 85 lines, 8,620 bytes). The second overlays only the prototype tools in
-a disposable PR #9 package. `runner/tools.blood` uses namespace `runner` and
+a disposable pinned runner package. `runner/tools.blood` uses namespace `runner` and
 `runner/tools/` uses `runner.tools`. Both compile together.
 
 The second script instruments the pinned test host with `file_fixture.py`.
