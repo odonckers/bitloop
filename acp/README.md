@@ -11,7 +11,9 @@ with the same pipe. Only botd decides. Keep IDs unique across requests.
 
 This slice serves one ACP v1 initialize, session/new and session/prompt per
 process. Use absolute canonical cwd and empty mcpServers. Frames are
-LF-terminated UTF-8 JSON objects up to 4 MiB before LF. String and signed
+LF-terminated UTF-8 JSON objects. Heme accepts up to 4 MiB before LF.
+With botd, keep each encoded frame in either direction within 1 MiB
+before LF, including JSON escaping and any turn metadata. String and signed
 integer IDs round-trip. Plain text blocks join with LF, including botd's
 intro. Slash commands, annotations and non-text prompts are unsupported.
 The sink emits text or reasoning deltas and serial basename read updates.

@@ -19,6 +19,7 @@ enum Phase { Start, Initialized, Open, Done }
 fn dispatch(config: str, allow: bool) needs { Input, std.sys.Stdio, PromptDriver }
     fails { Invalid, std.json.Bad, std.Malformed, std.sys.IoError } {
   let correlated = false
+  let admitted = Set.new<str>()
   let phase = Phase.Start
   let session = ""
   while Input.next()? is .Some(line) {
@@ -48,6 +49,7 @@ fn dispatch(config: str, allow: bool) needs { Input, std.sys.Stdio, PromptDriver
         params.field("sessionId")?.as_str()? == session {
       let text = prompt_text(params) ?? { unsupported(id)?; continue }
       let turn_id = origin(params, correlated) ?? { unsupported(id)?; continue }
+      if correlated && !admitted.insert(turn_id.clone()) { unsupported(id)?; continue }
       let result = run_prompt(config, session, text, turn_id) ?? {
         send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Runner failed\"}}")?
         fail Invalid {}

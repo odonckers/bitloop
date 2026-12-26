@@ -8,8 +8,10 @@ import tempfile
 
 CAP = "botd.sh/turnCorrelationV1"
 KEY = "botd.sh/turnId"
+NIL = "00000000-0000-0000-0000-000000000000"
 FIRST = "00000000-0000-4000-8000-00000000000a"
 SECOND = "00000000-0000-4000-8000-00000000000b"
+THIRD = "00000000-0000-4000-8000-00000000000c"
 
 
 def peer(binary, root, enabled, cancel=False):
@@ -25,6 +27,9 @@ def peer(binary, root, enabled, cancel=False):
                   assistantIDs=["msg_a", "msg_b", "msg_c"], permissionIDs=["per_read"], fiberID=77,
                   modelName="Local", initial=[], settings=settings, read=True,
                   nextPrompt=dict(inboxID="msg_next", created="1970-01-01T00:00:01.000Z"))
+    if enabled:
+        config["assistantIDs"].append("msg_d")
+        config["nextPrompt"] = [config["nextPrompt"], dict(inboxID="msg_last", created="1970-01-01T00:00:02.000Z")]
     env = {"HEME_SESSION": json.dumps(config, separators=(",", ":"))}
     with subprocess.Popen([binary], stdin=-1, stdout=-1, stderr=-1, bufsize=0, env=env) as proc:
         def send(**fields):
@@ -74,13 +79,21 @@ def peer(binary, root, enabled, cancel=False):
             assert kinds[:4] == ["tool_call", "tool_call_update", "permission", "tool_call_update"], kinds
             if not cancel:
                 assert kinds[4:] == ["agent_message_chunk"]
-                for bad in ([None, SECOND.upper(), "invalid"] if enabled else []):
-                    prompt(4, bad, "refused")
+                if enabled:
+                    for key, bad in enumerate([None, SECOND.upper(), "invalid", NIL, FIRST], 4):
+                        prompt(key, bad, "refused")
+                        row = receive()
+                        assert row.get("id") == key and row["error"]["code"] == -32602, (bad, row)
+                    prompt(9, SECOND, "/refused")
                     assert receive()["error"]["code"] == -32602
-                prompt(5, FIRST, "/refused")
-                assert receive()["error"]["code"] == -32602
-                prompt("finish", SECOND, "think")
-                assert events("finish", SECOND) == ["agent_thought_chunk", "agent_message_chunk"]
+                    prompt(10, SECOND, "continue")
+                    assert events(10, SECOND) == ["agent_message_chunk"]
+                    for key, used in [(11, FIRST), (12, SECOND)]:
+                        prompt(key, used, "refused")
+                        row = receive()
+                        assert row.get("id") == key and row["error"]["code"] == -32602, (used, row)
+                prompt("finish", THIRD if enabled else NIL, "think")
+                assert events("finish", THIRD) == ["agent_thought_chunk", "agent_message_chunk"]
             out, err = proc.communicate(timeout=5)
             assert proc.returncode == 0 and not out and not err
         finally:

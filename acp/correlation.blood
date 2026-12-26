@@ -17,7 +17,7 @@ fn origin(params: std.json.Cursor, enabled: bool) -> str fails { std.json.Bad, I
   unique_fields(meta)?
   let id = meta.field(TURN_ID)?.as_str()?
   let uuid = std.Uuid.parse(id) ?? fail Invalid {}
-  if uuid.text() != id { fail Invalid {} }
+  if uuid.text() != id || id == "00000000-0000-0000-0000-000000000000" { fail Invalid {} }
   move id
 }
 
@@ -33,7 +33,9 @@ test "turn correlation requires explicit capability and canonical uuid" {
   let good = r#"{"_meta":{"botd.sh/turnId":"00000000-0000-4000-8000-00000000000a"}}"#
   assert origin(std.json.Cursor.new(good), false)? == ""
   assert origin(std.json.Cursor.new(good), true)? == "00000000-0000-4000-8000-00000000000a"
-  for bad in ["{}", good.replace("00a", "00A"), r#"{"_meta":{"botd.sh/turnId":1}}"#,
+  let nil = r#"{"_meta":{"botd.sh/turnId":"00000000-0000-0000-0000-000000000000"}}"#
+  assert origin(std.json.Cursor.new(nil), false)? == ""
+  for bad in [nil, "{}", good.replace("00a", "00A"), r#"{"_meta":{"botd.sh/turnId":1}}"#,
       r#"{"_meta":{"botd.sh/turnId":"bad","botd.sh/turnId":"00000000-0000-4000-8000-00000000000a"}}"#] {
     let invalid: Option<str> = try origin(std.json.Cursor.new(bad), true)
     assert invalid.is_none()

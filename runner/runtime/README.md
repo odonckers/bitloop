@@ -59,8 +59,10 @@ For optional ACP v1 turn correlation, send
 `initialize.params.clientCapabilities._meta["botd.sh/turnCorrelationV1"] = true`.
 Require the same flag in `result.agentCapabilities._meta` before using it.
 On every negotiated prompt set `params._meta["botd.sh/turnId"]` to the
-canonical committed turn UUID. Missing or invalid IDs return -32602 before
-admission. Every update and permission request echoes that prompt's ID
+canonical, non-nil committed turn UUID. Each admitted ID is unique within
+the session. Missing, malformed or reused IDs return -32602 before admission.
+A refused prompt leaves its unused ID available. Every update and
+permission request echoes the admitted ID
 in the same field. Prompt results and permission replies keep their JSON-RPC
 IDs. Without an echo, use one turn per worker for unambiguous attribution.
 The linked single-turn `acp.serve` retains its original unnegotiated interface.
