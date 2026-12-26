@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-bash runner/runtime/stage.sh "$work"
+bash runner/runtime/stage.sh "$work" worker
 cd "$work"
 cp acp/tests/peer.blood.in acp/peer.blood
 sed -i.bak 's/runner.provider.chat.Curl, runner.provider.chat.Native(host.endpoint, host.token, host.cancel, host.fiber)/runner.provider.chat.Loopback, Synthetic/' acp/entry.blood

@@ -123,6 +123,12 @@ fn drive(mut turn: runner.runtime.Turn, session: str, cwd: str, turn_id: str)
     fails { std.json.Bad, std.Malformed, runner.Unsupported, runner.outer.InvalidRecording, runner.request.Unsupported } {
   let state = std.sync.Mutex.new(Call {})
   defer release(move state)
+  deliver_prompt(mut turn, session, cwd, turn_id, state)?
+}
+
+fn deliver_prompt(mut turn: runner.runtime.Turn, session: str, cwd: str, turn_id: str, state: std.sync.Mutex<Call>)
+    needs { std.sys.Stdio, runner.provider.AI, runner.runtime.Host }
+    fails { std.json.Bad, std.Malformed, runner.Unsupported, runner.outer.InvalidRecording, runner.request.Unsupported } {
   provide { Sink(session, turn_id, cwd, state) } {
     runner.runtime.run(mut turn)?
   }

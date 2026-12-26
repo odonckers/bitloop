@@ -3,6 +3,7 @@ set -euo pipefail
 work=$1
 cd "$(dirname "$0")/../.."
 git archive HEAD runner acp ':(exclude)runner/acp' | tar xf - -C "$work"
+if [[ ${2:-} != worker ]]; then exit 0; fi
 cp "$work/runner/runtime/stdio.blood.in" "$work/acp/entry.blood"
 cd "$work"
 cp runner/runtime/followup.blood.in acp/followup.blood

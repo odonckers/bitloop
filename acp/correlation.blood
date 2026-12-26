@@ -35,6 +35,7 @@ test "turn correlation requires explicit capability and canonical uuid" {
   assert origin(std.json.Cursor.new(good), true)? == "00000000-0000-4000-8000-00000000000a"
   for bad in ["{}", good.replace("00a", "00A"), r#"{"_meta":{"botd.sh/turnId":1}}"#,
       r#"{"_meta":{"botd.sh/turnId":"bad","botd.sh/turnId":"00000000-0000-4000-8000-00000000000a"}}"#] {
-    assert (try origin(std.json.Cursor.new(bad), true)).is_err()
+    let invalid: Option<str> = try origin(std.json.Cursor.new(bad), true)
+    assert invalid.is_none()
   }
 }

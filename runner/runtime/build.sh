@@ -4,7 +4,7 @@ out=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-bash runner/runtime/stage.sh "$work"
+bash runner/runtime/stage.sh "$work" worker
 cd "$work"
 sed 's/^extern service Curl/pub extern service Curl/' runner/provider/chat/transport.blood.in > runner/provider/chat/native.blood
 sed -i.bak '/version:/a\
