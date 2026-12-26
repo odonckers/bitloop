@@ -18,7 +18,7 @@ fn prompt_text(params: std.json.Cursor) -> str fails { std.json.Bad, Invalid } {
   move text
 }
 
-fn publish(row: runner.Publication, session: str) needs { std.sys.Stdio }
+fn publish(row: runner.Publication, session: str, turn_id: str) needs { std.sys.Stdio }
     fails { Invalid, std.json.Bad, std.sys.IoError } {
   let data = std.json.Cursor.new(row.data)
   if data.field("sessionID")?.as_str()? != session { fail Invalid {} }
@@ -34,16 +34,16 @@ fn publish(row: runner.Publication, session: str) needs { std.sys.Stdio }
   let delta = std.json.encode(data.field("delta")?.as_str()?)
   let sid = std.json.encode(session)
   let chunk = "{\"sessionUpdate\":\"$kind\",\"messageId\":$mid,\"content\":{\"type\":\"text\",\"text\":$delta}}"
-  send("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":$sid,\"update\":$chunk}}")?
+  send("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":$sid,\"update\":$chunk${turn_meta(turn_id)}}}")?
 }
 
-layer Sink(session: str, cwd: str, state: std.sync.Mutex<Call>): runner.provider.Publications needs { std.sys.Stdio } {
+layer Sink(session: str, turn_id: str, cwd: str, state: std.sync.Mutex<Call>): runner.provider.Publications needs { std.sys.Stdio } {
   fn publish(row: runner.Publication) fails { runner.Unsupported } {
     if row.kind.starts_with("session.tool.") {
-      state.with { mut call => tool_update(mut call, session, cwd, row) ?? fail runner.Unsupported { reason: "ACP tool" } }
+      state.with { mut call => tool_update(mut call, session, turn_id, cwd, row) ?? fail runner.Unsupported { reason: "ACP tool" } }
       return
     }
-    acp.publish(row, session) ?? fail runner.Unsupported { reason: "ACP output" }
+    acp.publish(row, session, turn_id) ?? fail runner.Unsupported { reason: "ACP output" }
   }
 }
 
@@ -90,17 +90,27 @@ fn response(turn: runner.runtime.Turn) -> str fails { Invalid, std.json.Bad } {
   "{\"stopReason\":\"$stop\"$tokens,\"_meta\":{}}"
 }
 
-fn run_prompt(config: str, session: str, text: str) -> str
-    needs { std.sys.Stdio, runner.provider.AI, runner.runtime.Host }
+service PromptDriver {
+  fn run(mut turn: runner.runtime.Turn, session: str, cwd: str, turn_id: str)
+      fails { std.json.Bad, std.Malformed, runner.Unsupported, runner.outer.InvalidRecording, runner.request.Unsupported }
+}
+
+layer Linked: PromptDriver needs { std.sys.Stdio, runner.provider.AI, runner.runtime.Host } {
+  fn run(mut turn: runner.runtime.Turn, session: str, cwd: str, turn_id: str)
+      fails { std.json.Bad, std.Malformed, runner.Unsupported, runner.outer.InvalidRecording, runner.request.Unsupported } {
+    drive(mut turn, session, cwd, turn_id)?
+  }
+}
+
+fn run_prompt(config: str, session: str, text: str, turn_id: str) -> str
+    needs { PromptDriver }
     fails { Invalid, std.json.Bad, std.Malformed, runner.Unsupported, runner.outer.InvalidRecording, runner.request.Unsupported } {
   let host = std.json.Cursor.new(config)
   let inbox = host.field("inboxID")?.as_str()?
   let created = host.field("created")?.as_str()?
   let delta = raw(host.field("delta")?)?
   let turn = runner.runtime.open(runner.outer.admit(session, inbox, text, created, delta)?)
-  let state = std.sync.Mutex.new(Call {})
-  defer release(move state)
-  drive(mut turn, session, host.field("cwd")?.as_str()?, state)?
+  PromptDriver.run(mut turn, session, host.field("cwd")?.as_str()?, turn_id)?
   response(turn)?
 }
 
@@ -108,10 +118,12 @@ fn release(move state: std.sync.Mutex<Call>) {
   let _ = std.sync.Mutex.into_inner(move state)
 }
 
-fn drive(mut turn: runner.runtime.Turn, session: str, cwd: str, state: std.sync.Mutex<Call>)
+fn drive(mut turn: runner.runtime.Turn, session: str, cwd: str, turn_id: str)
     needs { std.sys.Stdio, runner.provider.AI, runner.runtime.Host }
     fails { std.json.Bad, std.Malformed, runner.Unsupported, runner.outer.InvalidRecording, runner.request.Unsupported } {
-  provide { Sink(session, cwd, state) } {
+  let state = std.sync.Mutex.new(Call {})
+  defer release(move state)
+  provide { Sink(session, turn_id, cwd, state) } {
     runner.runtime.run(mut turn)?
   }
 }

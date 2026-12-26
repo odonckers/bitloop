@@ -1,0 +1,40 @@
+namespace acp
+
+const CORRELATION: str = "botd.sh/turnCorrelationV1"
+const TURN_ID: str = "botd.sh/turnId"
+
+fn offered(params: std.json.Cursor) -> bool fails { std.json.Bad, Invalid } {
+  let .Some(caps) = params.get_field("clientCapabilities")? else { return false }
+  unique_fields(caps)?
+  let .Some(meta) = caps.get_field("_meta")? else { return false }
+  unique_fields(meta)?
+  meta.bool_or(CORRELATION, false)?
+}
+
+fn origin(params: std.json.Cursor, enabled: bool) -> str fails { std.json.Bad, Invalid } {
+  if !enabled { return "" }
+  let meta = params.field("_meta")?
+  unique_fields(meta)?
+  let id = meta.field(TURN_ID)?.as_str()?
+  let uuid = std.Uuid.parse(id) ?? fail Invalid {}
+  if uuid.text() != id { fail Invalid {} }
+  move id
+}
+
+fn turn_meta(id: str) -> str {
+  if id.is_empty() { return "" }
+  ",\"_meta\":{\"$TURN_ID\":${std.json.encode(id)}}"
+}
+
+test "turn correlation requires explicit capability and canonical uuid" {
+  let caps = r#"{"clientCapabilities":{"_meta":{"botd.sh/turnCorrelationV1":true}}}"#
+  assert offered(std.json.Cursor.new(caps))?
+  assert !offered(std.json.Cursor.new("{}"))?
+  let good = r#"{"_meta":{"botd.sh/turnId":"00000000-0000-4000-8000-00000000000a"}}"#
+  assert origin(std.json.Cursor.new(good), false)? == ""
+  assert origin(std.json.Cursor.new(good), true)? == "00000000-0000-4000-8000-00000000000a"
+  for bad in ["{}", good.replace("00a", "00A"), r#"{"_meta":{"botd.sh/turnId":1}}"#,
+      r#"{"_meta":{"botd.sh/turnId":"bad","botd.sh/turnId":"00000000-0000-4000-8000-00000000000a"}}"#] {
+    assert (try origin(std.json.Cursor.new(bad), true)).is_err()
+  }
+}
