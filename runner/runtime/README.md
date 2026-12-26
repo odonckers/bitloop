@@ -1,6 +1,6 @@
 # Heme supervised turn
 
-This slice runs one ACP v1 text prompt in one process. The host owns IDs,
+The worker serves one ACP v1 session per process. The host owns IDs,
 workspace, model, credentials, permissions and durable state. The linked
 frontend offers a single optional read tool. Use a private, disposable,
 case-sensitive project directory. No shell or edit tool is exposed by this
@@ -19,6 +19,7 @@ set -eu
 lab=$(mktemp -d)
 bash runner/runtime/build.sh "$lab/heme"
 python3 -B runner/runtime/http_test.py "$lab/heme"
+python3 -B runner/runtime/two_test.py "$lab/heme"
 (cd runner && blood check && blood test --engine vm && blood test --engine native)
 bash runner/runtime/joint.sh
 ```
@@ -50,6 +51,14 @@ Keep assistantIDs and permissionIDs in allocation order. The transport
 accepts host-provided HEME_CHAT_TOKEN separately for HTTPS. Tests use
 unauthenticated IPv4 loopback only. Never put a credential in the model,
 prompt, URL, ACP input or command arguments.
+
+By default the worker accepts one prompt. For a second sequential prompt,
+reserve two assistant IDs and add `"nextPrompt":{"inboxID":"msg_next","created":"1970-01-01T00:00:01.000Z"}`
+to HEME_SESSION with a fresh ID and host timestamp. Wait for the first
+result. Only a single successful plain text step with finish stop can
+continue. The worker passes that exchange to runner.session.resume with
+unchanged instructions and model. No tool, reasoning, retry or interrupted
+history is replayed. No state survives exit. Further prompts return -32602.
 
 A literal slash or a slash followed by whitespace is text. A leading
 slash command such as /help returns -32602 before any provider request.
@@ -93,6 +102,6 @@ This does not establish byte parity for HTTP errors or all ACP output.
 Unqualified areas include parallel tool fibers, scheduling before provider EOF,
 retained large outputs, compaction, full context recovery, hooks beyond
 identity, retry interruption during sleep, location handoff, persistent
-grants, multiple prompts, real providers, Mac and full daemon supervision. The
+grants, longer sessions, real providers, Mac and full daemon supervision. The
 library handles deferred serial tool completion. The host must only advertise
 tools it can execute. No Codex adapter or Wire changes are included.

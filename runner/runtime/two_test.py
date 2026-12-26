@@ -25,9 +25,9 @@ def exchange(proc, key, method, **params):
         chunks.append((update["messageId"], update["content"]["text"]))
 
 
-def check(worker, root, server, enabled):
+def check(worker, root, server, enabled, mode="text"):
     server.posts = []
-    server.mode = "text"
+    server.mode = mode
     host = session_config(root, server, "text")
     host["watchStdin"] = True
     if enabled:
@@ -41,10 +41,12 @@ def check(worker, root, server, enabled):
             for i, text in enumerate(('Remember λ\n"one"', "Repeat it", "Again?")):
                 row, chunks = exchange(proc, i+3, "session/prompt", sessionId="ses_live",
                                        prompt=[dict(type="text", text=text)])
-                if i == 1 + enabled:
+                if i == 1 + (enabled and mode == "text"):
                     assert row["error"]["code"] == -32602 and not chunks and len(server.posts) == i
                     break
                 assert row.get("result", {}).get("stopReason") == "end_turn", row
+                if mode == "reasoning":
+                    assert chunks.pop(0)[1] == "synthetic thought"
                 assert {key for key, _ in chunks} == {host["assistantIDs"][i]}
                 reply = "".join(piece for _, piece in chunks)
                 assert reply == "café 雪"
@@ -63,7 +65,7 @@ def check(worker, root, server, enabled):
         finally:
             if proc.poll() is None:
                 proc.kill()
-    print(len(server.posts), "prompts and POSTs, next prompt refused", flush=True)
+    print(mode, len(server.posts), "POSTs, next prompt refused", flush=True)
 
 
 if __name__ == "__main__":
@@ -72,7 +74,9 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            for enabled in (False, True):
-                check(str(Path(sys.argv[1]).resolve()), root, server, enabled)
+            worker = str(Path(sys.argv[1]).resolve())
+            check(worker, root, server, False)
+            check(worker, root, server, True)
+            check(worker, root, server, True, "reasoning")
         finally:
             server.shutdown()
