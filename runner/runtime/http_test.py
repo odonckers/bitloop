@@ -50,11 +50,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
-def check(worker, root, server, mode, bridge=None):
-    server.mode = "once" if bridge else mode
-    server.posts = []
-    server.started = threading.Event()
-    server.stop = threading.Event()
+def session_config(root, server, mode, bridge=None):
     api = dict(name="chat-completions", kind="language", metadataKey="openai",
                nativeKeys=[], baseURL=f"http://127.0.0.1:{server.server_port}/v1")
     model = dict(kind="language", id="local", provider="local", api=api, auth={"type": "none"})
@@ -62,11 +58,19 @@ def check(worker, root, server, mode, bridge=None):
                     capabilities=dict(tools=True, input=["text"], output=["text"]),
                     cost=[], limit=dict(context=4096, output=512))
     settings = dict(session=dict(id="ses_live", projectID="p"), agent="build", model=resolved)
-    host = dict(cwd=root, inboxID="msg_u", created="1970-01-01T00:00:00.000Z", delta={},
+    return dict(cwd=root, inboxID="msg_u", created="1970-01-01T00:00:00.000Z", delta={},
                 assistantIDs=["msg_a", "msg_b"], permissionIDs=["per_read"], fiberID=77,
                 modelName="Local", initial=[], settings=settings, cancelFD3=mode == "fd-cancel",
                 watchStdin=bool(bridge) or mode == "acp-cancel",
                 read=bool(bridge) or mode in ("once", "reject", "stale", "pending"))
+
+
+def check(worker, root, server, mode, bridge=None):
+    server.mode = "once" if bridge else mode
+    server.posts = []
+    server.started = threading.Event()
+    server.stop = threading.Event()
+    host = session_config(root, server, mode, bridge)
     if bridge:
         env = dict(os.environ, LAB=root, WORKER=worker, CHOICE=mode, HEME_SESSION=compact(host))
         subprocess.run(["blood", "test", "--engine", "native", "-k", "supervised Heme"],

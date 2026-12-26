@@ -1,0 +1,54 @@
+namespace acp
+
+// Keep only a single completed text exchange. No projection from partial deltas.
+priv fn exchange(turn: runner.runtime.Turn, host: std.json.Cursor, text: str) -> str
+    fails { std.json.Bad, std.Malformed } {
+  if turn.session.replay.decisions.len() != 1 ||
+      std.json.Cursor.new(turn.session.exit).field("_tag")?.as_str()? != "Success" { return "" }
+  let content = Vec.new<str>()
+  let assistant = ""
+  for row in turn.session.replay.events {
+    if row.kind.starts_with("session.tool.") || row.kind.starts_with("session.reasoning.") ||
+        row.kind == "session.step.failed" { return "" }
+    let data = std.json.Cursor.new(row.data)
+    if row.kind == "session.text.ended" {
+      if data.get_field("native")?.is_some() { return "" }
+      let value = raw(data.field("text")?)?
+      content.push("{\"type\":\"text\",\"text\":$value}")
+    }
+    if row.kind == "session.step.ended" {
+      if data.field("finish")?.as_str()? != "stop" { return "" }
+      assistant = raw(data.field("assistantMessageID")?)?
+    }
+  }
+  if assistant.is_empty() || content.is_empty() { return "" }
+  let model = raw(host.field("settings")?.field("model")?.field("ref")?)?
+  let user = raw(host.field("inboxID")?)?
+  let reply = "{\"type\":\"assistant\",\"id\":$assistant,\"finish\":\"stop\",\"model\":$model,\"content\":[${std.text.join(content, ",")}]}"
+  let prompt = "{\"type\":\"user\",\"id\":$user,\"text\":${std.json.encode(text)}}"
+  "{\"sessionID\":${std.json.encode(turn.session.id)},\"messages\":[$reply,$prompt]}"
+}
+
+fn supervised_prompt(config: str, session: str, text: str, mut history: str) -> str
+    needs { Input, std.sys.Stdio, runner.provider.AI, runner.runtime.Host }
+    fails { Invalid, std.json.Bad, std.Malformed, runner.Unsupported, runner.outer.InvalidRecording, runner.request.Unsupported } {
+  let host = std.json.Cursor.new(config)
+  let .Some(next) = host.get_field("nextPrompt")? else { return run_prompt(config, session, text)? }
+  let first = history.is_empty()
+  let admission = if first { host } else { next }
+  let inbox = admission.field("inboxID")?.as_str()?
+  let created = admission.field("created")?.as_str()?
+  let admitted = if first {
+    runner.outer.admit(session, inbox, text, created, raw(host.field("delta")?)?)?
+  } else {
+    let target = host.field("settings")?.field("model")?.field("model")?
+    runner.session.resume(session, inbox, text, created, "{}", history, target, "")?
+  }
+  let turn = runner.runtime.open(move admitted)
+  let state = std.sync.Mutex.new(Call {})
+  defer release(move state)
+  drive(mut turn, session, host.field("cwd")?.as_str()?, state)?
+  let result = response(turn)?
+  history = if first { exchange(turn, host, text)? } else { "" }
+  move result
+}
