@@ -36,8 +36,10 @@ class Handler(BaseHTTPRequestHandler):
             self.server.started.set()
             self.server.stop.wait(10)
             return
-        if self.server.mode in ("once", "reject", "stale", "pending") and len(self.server.posts) == 1:
-            call = {"index": 0, "id": "call_1", "type": "function",
+        first = self.server.mode in ("once", "reject", "stale", "pending", "again") and len(self.server.posts) == 1
+        again = self.server.mode == "again" and len(self.server.posts) == 3
+        if first or again:
+            call = {"index": 0, "id": "call_2" if again else "call_1", "type": "function",
                     "function": {"name": "read", "arguments": '{"path":"note.txt"}'}}
             frames = [({"tool_calls": [call]}, "tool_calls")]
         else:

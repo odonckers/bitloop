@@ -39,6 +39,7 @@ checkout_pin opencode 1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
 (cd "$lab/opencode" && bun install --frozen-lockfile --ignore-scripts)
 python3 -B runner/runtime/compare.py "$lab/opencode"
 python3 -B runner/runtime/two_test.py "$lab/heme" "$lab/opencode"
+python3 -B runner/runtime/read_test.py "$lab/heme" "$lab/opencode"
 ```
 
 ## Contract
@@ -56,14 +57,19 @@ prompt, URL, ACP input or command arguments.
 By default the worker accepts one prompt. For sequential prompts, supply
 `nextPrompt` as an ordered array of additional host admissions such as
 `[{"inboxID":"msg_next","created":"1970-01-01T00:00:01.000Z"}]`.
-A single object still reserves one follow-up. Reserve a distinct assistant
-ID for every prompt. Wait for each result before sending the next prompt.
+A single object still reserves one follow-up. Reserve an assistant ID per
+model step and a permission ID per read. A read, final answer and follow-up
+answer need three assistant IDs. Wait for each result before the next prompt.
 
-Each single-step text reply with finish stop extends the in-memory history.
-The model and instructions stay fixed. Exhausted admissions, tools, reasoning,
-retries, native metadata or interruption end continuation. Further prompts
-return -32602. No state survives exit. The optional fork comparison checks
-ordered user and assistant text and each published text delta with its ID.
+History accepts plain text ending in stop, optionally preceded in that
+turn by one approved, successful, untruncated local read. The next request
+includes the original tool call and result. Each new read requires fresh
+approval. Model and instructions stay fixed. Exhausted admissions, other
+tool histories, reasoning, retries, native text metadata or interruption
+end continuation. Further prompts return -32602. State ends at process exit.
+
+The fork tests compare ordered text and delta IDs, and Chat messages after
+a read with a synthetic tool result. They exclude the host system prompt.
 
 A literal slash or a slash followed by whitespace is text. A leading
 slash command such as /help returns -32602 before any provider request.
