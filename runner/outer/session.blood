@@ -13,6 +13,8 @@ pub struct Session {
   priv first: u64 = 0,
   priv waiting: bool = false,
   priv usage: str = "{}"
+  priv recent: Vec<Recent> = []
+  priv synthetic: str = ""
 }
 
 priv fn jsonField(c: std.json.Cursor, key: str) -> str fails { std.json.Bad, std.Malformed } {
@@ -53,7 +55,7 @@ pub fn admit(sessionID: str, inboxID: str, text: str, created: str, delta: str)
 
 /// Assemble the text fixture's provider request from prepared settings and projected messages.
 pub fn nextRequest(mut s: Session, context: str) -> str fails { std.json.Bad, std.Malformed, InvalidRecording } {
-  if s.waiting || !s.exit.is_empty() { fail InvalidRecording { reason: "request out of order" } }
+  if s.waiting || !s.exit.is_empty() || !s.synthetic.is_empty() { fail InvalidRecording { reason: "request out of order" } }
   let c = std.json.Cursor.new(context)
   if c.get_field("messages")?.is_some() { fail InvalidRecording { reason: "history is session-owned" } }
   let fields = Vec.new<str>()
@@ -110,10 +112,20 @@ pub fn acceptSettled(mut s: Session, tape: Tape, move result: runner.Attempt, in
   let input = std.json.Cursor.new(tape.input)
   if input.field("sessionID")?.as_str()? != s.id { fail InvalidRecording { reason: "session mismatch" } }
   let first = s.first
-  let decision = recordResult(mut s.replay, mut s.state, tape, move result)?
+  let declined = result.declined
+  let tag = if result.outcome.is_empty() { "" } else { std.json.Cursor.new(result.outcome).field("_tag")?.as_str()? }
+  if tag == "OutputLimit" { s.recent.push(Recent.Length) }
+  else if tag == "EmptyResponse" { s.recent.push(Recent.EmptyStop) }
+  else if tag == "Completed" || (tag == "Retry" && std.json.Cursor.new(result.outcome).bool_or("freshAssistant", false)?) {
+    s.recent.push(Recent.Other)
+  }
+  let current = Tape { input: tape.input.clone(), clock: tape.clock, recent: s.recent.clone() }
+  let decision = recordResult(mut s.replay, mut s.state, current, move result)?
+  let delayed: Option<runner.Publication> = if decision is .Synthetic || decision is .Retry {
+    s.replay.events.try_pop()
+  } else { .None }
   s.waiting = false
   let end = s.replay.events.len()
-  let declined = false
   for i in first..end {
     let kind = s.replay.events[i].kind
     if kind == "permission.replied" {
@@ -122,6 +134,12 @@ pub fn acceptSettled(mut s: Session, tape: Tape, move result: runner.Attempt, in
     if kind == "session.step.ended" || kind == "session.step.failed" {
       let data = s.replay.events[i].data.clone()
       usageUpdate(mut s, std.json.Cursor.new(data))?
+    }
+  }
+  if delayed is .Some(event) {
+    s.replay.events.push(event.clone())
+    if decision is .Retry {
+      s.replay.sleeps[s.replay.sleeps.len()-1].eventCount = s.replay.events.len()
     }
   }
   if decision is .Failed(cause) {
@@ -142,6 +160,26 @@ pub fn acceptSettled(mut s: Session, tape: Tape, move result: runner.Attempt, in
     s.replay.exit = Exit.Failed
   } else if interruptor.is_some() {
     fail InvalidRecording { reason: "interrupt without failure" }
+  } else if decision is .StepFailed(error) {
+    let cause = "{\"_id\":\"Cause\",\"reasons\":[{\"_tag\":\"Fail\",\"error\":{\"_tag\":\"Session.StepFailedError\",\"error\":$error}}]}"
+    s.exit = "{\"_id\":\"Exit\",\"_tag\":\"Failure\",\"cause\":$cause}"
+    s.replay.exit = Exit.Failed
+  } else if decision is .Synthetic(text) {
+    let parts = Vec.new<str>()
+    for i in first..end {
+      let event = s.replay.events[i]
+      if event.kind == "session.text.ended" {
+        let value = jsonField(std.json.Cursor.new(event.data), "text")?
+        parts.push("{\"type\":\"text\",\"text\":$value}")
+      } else if event.kind.starts_with("session.reasoning.") || event.kind.starts_with("session.tool.") {
+        fail InvalidRecording { reason: "unsupported synthetic history" }
+      }
+    }
+    if !parts.is_empty() {
+      let id = jsonField(input, "assistantMessageID")?
+      s.messages.push("{\"id\":$id,\"role\":\"assistant\",\"content\":[${std.text.join(parts, ",")}]}")
+    }
+    s.synthetic = text.clone()
   } else if decision is .Finished {
     if s.state.at is .Continue {
       let assistant = input.field("assistantMessageID")?.as_str()?
@@ -158,4 +196,51 @@ pub fn acceptSettled(mut s: Session, tape: Tape, move result: runner.Attempt, in
     fail InvalidRecording { reason: "unsupported session recovery" }
   }
   s.replay.decisions.push(move decision)
+}
+
+/// Bind the session projection before opening an AI stream. The host supplies
+/// resolved settings, never messages or serialized credentials.
+pub fn nextPrimary(mut s: Session, settings: str, context: Option<u64>) -> runner.provider.Prepared
+    fails { std.json.Bad, std.Malformed, InvalidRecording, runner.Unsupported, runner.request.Unsupported } {
+  primaryAttempt(mut s, settings, context, false, "")?
+}
+
+pub fn currentStep(s: Session) -> u64 { s.state.step }
+
+pub fn primaryAttempt(mut s: Session, settings: str, context: Option<u64>, last: bool, ends: str)
+    -> runner.provider.Prepared
+    fails { std.json.Bad, std.Malformed, InvalidRecording, runner.Unsupported, runner.request.Unsupported } {
+  if s.waiting || !s.exit.is_empty() || !s.synthetic.is_empty() { fail InvalidRecording { reason: "request out of order" } }
+  let config = std.json.Cursor.new(settings)
+  config.skip_value()?
+  if !config.at_end() || !settings.ends_with("}") { fail InvalidRecording { reason: "request settings" } }
+  let doc = std.json.Cursor.new(settings)
+  if doc.field("session")?.field("id")?.as_str()? != s.id {
+    fail InvalidRecording { reason: "session mismatch" }
+  }
+  if doc.get_field("messages")?.is_some() { fail InvalidRecording { reason: "history is session-owned" } }
+  let history = std.text.join(s.messages, ",")
+  if last {
+    let prompt = std.json.encode(lastStepPrompt(s.state.step, .Some(s.state.step), ends))
+    history.push(",{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":$prompt}]}")
+  }
+  let input = "${settings[..settings.len()-1]},\"messages\":[$history]}"
+  let call = runner.provider.prepared(runner.request.primary(input)?, context)?
+  s.model = jsonField(std.json.Cursor.new(call.request), "model")?
+  s.first = s.replay.events.len()
+  s.waiting = true
+  move call
+}
+
+
+/// SessionMessage.ID.fromEvent uses the synthetic publication's actual ID.
+pub fn bindSynthetic(mut s: Session, eventID: str) fails { InvalidRecording } {
+  if s.synthetic.is_empty() && eventID.is_empty() { return }
+  if s.synthetic.is_empty() || eventID.is_empty() {
+    fail InvalidRecording { reason: "unmatched synthetic event" }
+  }
+  let id = if eventID.starts_with("evt_") { "msg_${eventID[4..eventID.len()]}" } else { eventID.clone() }
+  let value = std.json.encode(s.synthetic)
+  s.messages.push("{\"id\":${std.json.encode(id)},\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":$value}]}")
+  s.synthetic = ""
 }

@@ -107,18 +107,20 @@ priv fn history(messages: std.json.Cursor) -> str fails { std.json.Bad, Unsuppor
   "[${std.text.join(out, ",")}]"
 }
 
-priv fn localModel(resolved: std.json.Cursor) fails { std.json.Bad, Unsupported } {
+priv fn localModel(resolved: std.json.Cursor, host: bool) fails { std.json.Bad, Unsupported } {
   fields(resolved, ["model", "ref", "capabilities", "cost", "limit"])?
   let model = resolved.field("model")?
   fields(model, ["kind", "id", "provider", "api", "auth"])?
   let reference = resolved.field("ref")?
   fields(reference, ["id", "providerID"])?
-  require(string(model, "kind")? == "language" && string(model, "provider")? == "test", "test model")?
-  require(string(reference, "id")? == string(model, "id")? && string(reference, "providerID")? == "test", "model ref")?
+  let provider = string(model, "provider")?
+  require(string(model, "kind")? == "language" && !provider.is_empty() && (host || provider == "test"), "language model")?
+  require(string(reference, "id")? == string(model, "id")? && string(reference, "providerID")? == provider, "model ref")?
   require(raw(model.field("auth")?)? == r#"{"type":"none"}"#, "auth")?
   let api = model.field("api")?
   fields(api, ["name", "kind", "baseURL", "metadataKey", "nativeKeys"])?
-  require(string(api, "name")? == "chat-completions" && string(api, "baseURL")? == "https://provider.invalid/v1", "local API")?
+  let url = string(api, "baseURL")?
+  require(string(api, "name")? == "chat-completions" && !url.is_empty() && (host || url == "https://provider.invalid/v1"), "local API")?
   require(string(api, "kind")? == "language" && string(api, "metadataKey")? == "openai", "language API")?
   let _: Vec<str> = api.field("nativeKeys")?.decode()?
   require(raw(resolved.field("capabilities")?)? == r#"{"tools":true,"input":["text"],"output":["text"]}"#, "capabilities")?
@@ -127,6 +129,15 @@ priv fn localModel(resolved: std.json.Cursor) fails { std.json.Bad, Unsupported 
 
 /// No registered hooks. Return the serializable event, LLM request and stream options.
 pub fn prepare(kind: str, input: str) -> str fails { std.json.Bad, Unsupported } {
+  buildRequest(kind, input, false)?
+}
+
+/// Input comes from the trusted model resolver. Transport owns endpoint policy and credentials.
+pub fn primary(input: str) -> str fails { std.json.Bad, Unsupported } {
+  buildRequest("primary", input, true)?
+}
+
+priv fn buildRequest(kind: str, input: str, host: bool) -> str fails { std.json.Bad, Unsupported } {
   require(kind == "primary" || kind == "generate" || kind == "compaction" || kind == "title", "kind")?
   let data = document(input)?
   fields(data, ["session", "agent", "model", "tools", "system", "messages", "inputTokens"])?
@@ -134,7 +145,7 @@ pub fn prepare(kind: str, input: str) -> str fails { std.json.Bad, Unsupported }
   let id = quote(string(session, "id")?)
   let agent = quote(string(data, "agent")?)
   let model = data.field("model")?
-  localModel(model)?
+  localModel(model, host)?
   let system = data.field("system")?
   textParts(system, true)?
   let messages = data.field("messages")?
@@ -143,7 +154,7 @@ pub fn prepare(kind: str, input: str) -> str fails { std.json.Bad, Unsupported }
     fields(snapshot, ["definitions"])?
     tools = raw(snapshot.field("definitions")?)?
   }
-  let defs = definitions(document(tools)?)?
+  let defs = snapshotDefinitions(document(tools)?, host)?
   let tokens = outputLimit(kind, model.field("limit")?, data)?
   let event = "{\"sessionID\":$id,\"model\":${raw(model.field("ref")?)?},\"system\":${raw(system)?},\"messages\":${raw(messages)?}"
   let request = "{\"model\":${raw(model.field("model")?)?},\"system\":${raw(system)?},\"messages\":${history(messages)?}"

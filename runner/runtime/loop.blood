@@ -1,0 +1,101 @@
+namespace runner.runtime
+
+pub struct Loaded {
+  settings: str
+  context: Option<u64> = .None
+  steps: Option<u64> = .None
+  syntheticEventID: str = ""
+}
+
+pub enum Execution {
+  Snapshot { exit: str, owner: u64, interruptor: Option<u64> }
+  Cancel(u64)
+}
+
+pub service Host {
+  fn load(step: u64) -> Loaded fails { runner.Unsupported }
+  fn messageID() -> str fails { runner.Unsupported }
+  fn now() -> u64 fails { runner.Unsupported }
+  fn random() -> f64 fails { runner.Unsupported }
+  fn sleep(milliseconds: u64) fails { runner.Unsupported }
+  fn snapshotReady() -> bool fails { runner.Unsupported }
+  fn execute(request: str) -> Execution fails { runner.Unsupported }
+}
+
+priv fn tool(mut turn: Turn, mut stream: runner.Stream, request: str, mut interruptor: Option<u64>)
+    -> runner.Attempt needs { Host, runner.provider.Publications }
+    fails { std.json.Bad, runner.Unsupported, runner.outer.InvalidRecording, runner.request.Unsupported } {
+  runner.beginExecution(mut stream)?
+  flush(mut turn, mut stream)?
+  let execution = Host.execute(request)?
+  match execution {
+    .Cancel(fiber) => runner.cancel(mut stream, fiber, mut turn.session.policy)?
+    .Snapshot { exit, owner, interruptor: source } => {
+      let result = runner.endExecution(mut stream, exit, owner, mut turn.session.policy)?
+      interruptor = source
+      move result
+    }
+  }
+}
+
+priv fn raw(value: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed } {
+  std.text.from_utf8_slice(value.raw()?)?
+}
+
+pub fn run(mut turn: Turn) needs { Host, runner.provider.AI, runner.provider.Publications }
+    fails { std.json.Bad, std.Malformed, runner.outer.InvalidRecording, runner.Unsupported, runner.request.Unsupported } {
+  deliver(mut turn)?
+  let assistant = ""
+  while turn.session.exit.is_empty() {
+    if assistant.is_empty() { assistant = Host.messageID()? }
+    if assistant.is_empty() { fail runner.Unsupported { reason: "empty assistant id" } }
+    let step = runner.outer.currentStep(turn.session)
+    let loaded = Host.load(step)?
+    runner.outer.bindSynthetic(mut turn.session, loaded.syntheticEventID)?
+    let config = std.json.Cursor.new(loaded.settings)
+    let model = config.field("model")?
+    let ref = raw(model.field("ref")?)?
+    let cost = raw(model.field("cost")?)?
+    let agent = raw(config.field("agent")?)?
+    let sid = std.json.encode(turn.session.id)
+    let mid = std.json.encode(assistant)
+    let last = !runner.outer.lastStepPrompt(step, loaded.steps, "").is_empty()
+    let now = Host.now()?
+    let header = "{\"sessionID\":$sid,\"assistantMessageID\":$mid,\"agent\":$agent,\"clock\":$now,\"model\":$ref,\"cost\":$cost,\"lastStep\":$last}"
+    let pending = consume(mut turn, loaded.settings, header, loaded.context)?
+    let interruptor: Option<u64> = .None
+    let request: Option<str> = if pending.terminal is .Eof && !last {
+      runner.deferredRequest(pending.stream, loaded.settings)?
+    } else { .None }
+    let result = if request is .Some(args) {
+      tool(mut turn, mut pending.stream, args, mut interruptor)?
+    } else if pending.terminal is .Interrupted(id) {
+      let ready = Host.snapshotReady()?
+      runner.provider.complete(mut pending.stream, pending.terminal, .Some(ready), mut turn.session.policy)?
+    } else {
+      let error = if pending.terminal is .Failed(cause) { ",\"streamFailure\":$cause" } else { "" }
+      let sample = Host.random()?
+      let time = Host.now()?
+      let exit = "{\"retryPolicy\":{\"random\":$sample,\"now\":$time}$error}"
+      runner.finish(mut pending.stream, exit, mut turn.session.policy)?
+    }
+    let retry = !result.outcome.is_empty() && std.json.Cursor.new(result.outcome).field("_tag")?.as_str()? == "Retry"
+    let clock: Option<runner.outer.WaitClock> = .None
+    if retry {
+      let scheduled = Host.now()?
+      clock = .Some(runner.outer.WaitClock { scheduled, afterPublish: scheduled })
+    }
+    settle(mut turn, header, move result, clock, interruptor)?
+    let replay = turn.session.replay
+    if replay.decisions[replay.decisions.len()-1] is .Retry { attempt, freshAssistant } {
+      let delay = replay.sleeps[replay.sleeps.len()-1].milliseconds
+      let .Some(start) = clock else { fail runner.Unsupported { reason: "missing retry clock" } }
+      let after = Host.now()?
+      let elapsed = if after > start.scheduled { after - start.scheduled } else { 0 }
+      Host.sleep(if delay > elapsed { delay - elapsed } else { 0 })?
+      if freshAssistant { assistant = "" }
+    } else {
+      assistant = ""
+    }
+  }
+}

@@ -1,0 +1,91 @@
+namespace runner
+
+pub fn deferredRequest(stream: Stream, settings: str) -> Option<str>
+    fails { std.json.Bad, Unsupported, runner.request.Unsupported } {
+  let s = stream.step
+  let result: Option<str> = .None
+  for call in s.tools {
+    if !call.called || call.hosted || call.settled || call.malformed { continue }
+    if result.is_some() { fail Unsupported { reason: "concurrent local tool fibers" } }
+    let defs = std.json.Cursor.new(settings).field("tools")?.field("definitions")?
+    let tools = std.text.from_utf8_slice(defs.raw()?) ?? fail Unsupported { reason: "tool definitions" }
+    let event = "{\"type\":\"tool-call\",\"id\":${quote(call.id)},\"name\":${quote(call.name)},\"input\":${call.input}}"
+    let input = "{\"sessionID\":${quote(s.session_id)},\"agent\":${quote(s.agent)},\"messageID\":${quote(s.assistant_id)},\"call\":$event}"
+    result = .Some(runner.request.primaryTool(input, tools)?)
+  }
+  move result
+}
+
+/// The native snapshot owns permission assertions. This boundary only
+/// represents the schedule where execution completes after provider EOF.
+pub fn beginExecution(mut stream: Stream) fails { Unsupported } {
+  if !(stream.phase is .Reading) || stream.step.defect != "" || stream.step.provider_failed {
+    fail Unsupported { reason: "cannot execute snapshot" }
+  }
+  stream.phase = .Closed
+  streamed(mut stream.step)?
+  stream.phase = .Executing
+}
+
+priv fn inlineOutput(text: str) fails { Unsupported } {
+  let lines: u64 = 0
+  for i in 0..text.len() {
+    if text.byte(i) == 10 || i + 1 == text.len() { lines += 1 }
+  }
+  if lines > 2000 || text.len() > 51200 { fail Unsupported { reason: "tool output needs retained file" } }
+}
+
+pub fn endExecution(mut stream: Stream, exit: str, owner: u64, mut policy: runner.retry.Policy)
+    -> Attempt fails { std.json.Bad, Unsupported, runner.request.Unsupported } {
+  if !(stream.phase is .Executing) { fail Unsupported { reason: "no snapshot in progress" } }
+  stream.phase = .Closed
+  let filtered = runner.request.executeTool(exit)?
+  let doc = std.json.Cursor.new(filtered)
+  if doc.field("_tag")?.as_str()? == "Success" {
+    let result = doc.field("value")?
+    let metadata = optional(result, "metadata", "{}")?
+    let value = compact(result)?
+    if !std.json.Cursor.new(metadata).get_field("truncated")?.is_some() {
+      let parts = result.field("content")?
+      let part = parts.next_elem()? ?? fail Unsupported { reason: "missing text" }
+      let text = part.field("text")?.as_str()?
+      if parts.next_elem()?.is_some() { fail Unsupported { reason: "multiple tool parts" } }
+      inlineOutput(text)?
+      let meta = spread(metadata, r#"{"truncated":false}"#)?
+      value = spread(value, "{\"metadata\":$meta}")?
+    }
+    stream.phase = .Allowed
+    return finish(mut stream, "{\"toolResult\":$value}", mut policy)?
+  }
+  let reasons = doc.field("cause")?.field("reasons")?
+  let reason = doc.field("cause")?.field("reasons")?.index(0)?
+  let _ = reasons.next_elem()?
+  if reasons.next_elem()?.is_some() { fail Unsupported { reason: "multiple tool failures" } }
+  let error = reason.field("error")?
+  let tag = error.field("_tag")?.as_str()?
+  if tag == "Permission.DeclinedError" {
+    stream.phase = .Declined
+    return finish(mut stream, "{\"fiberId\":$owner}", mut policy)?
+  }
+  if tag != "Tool.Error" { fail Unsupported { reason: "unsupported interaction" } }
+  let message = error.field("message")?.as_str()?
+  let kind = "tool.execution"
+  if error.get_field("error")? is .Some(inner) {
+    let cause = inner.field("_tag")?.as_str()?
+    if cause == "Permission.CorrectedError" { message = inner.field("feedback")?.as_str()? }
+    else if cause != "Permission.BlockedError" { fail Unsupported { reason: "tool cause" } }
+    kind = "permission.rejected"
+  }
+  inlineOutput(message)?
+  let failure = session_error(kind, message)
+  let extra = if error.get_field("metadata")? is .Some(meta) { ",\"metadata\":${compact(meta)?}" } else { "" }
+  for i in 0..stream.step.tools.len() {
+    let call = stream.step.tools[i]
+    if !call.called || call.hosted || call.settled || call.malformed { continue }
+    let id = quote(call.id)
+    stream.step.tools[i].settled = true
+    emit(mut stream.step, "tool.failed", ",\"id\":$id,\"error\":$failure$extra,\"executed\":false")
+  }
+  stream.phase = .Allowed
+  finish(mut stream, "{}", mut policy)?
+}

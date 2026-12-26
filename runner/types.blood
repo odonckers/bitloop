@@ -5,6 +5,7 @@ pub struct Publication { kind: str, data: str }
 pub struct Attempt {
     events: Vec<Publication>
     outcome: str = ""
+    declined: bool = false
     failure: str = ""
 }
 

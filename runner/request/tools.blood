@@ -7,17 +7,36 @@ struct Definitions {
 }
 
 priv fn definitions(input: std.json.Cursor) -> Definitions fails { std.json.Bad, Unsupported } {
+  snapshotDefinitions(input, true)?
+}
+
+fn snapshotDefinitions(input: std.json.Cursor, host: bool) -> Definitions fails { std.json.Bad, Unsupported } {
   let items = input
   let names = Vec.new<str>()
   let event = Vec.new<str>()
   let entries = Vec.new<str>()
   while true {
     let .Some(tool) = items.next_elem()? else { break }
-    fields(tool, ["type", "name", "description", "inputSchema", "outputSchema"])?
+    if host {
+      fields(tool, ["type", "name", "description", "inputSchema", "outputSchema", "freeform"])?
+    } else {
+      fields(tool, ["type", "name", "description", "inputSchema", "outputSchema"])?
+    }
     require(string(tool, "type")? == "tool", "tool definition")?
     let name = string(tool, "name")?
-    if tool.get_field("outputSchema")?.is_some() {
-      require(raw(tool)? == fileDefinition(name)?, "unqualified native definition")?
+    if tool.get_field("outputSchema")? is .Some(output) {
+      require(output.kind()? == std.json.Kind.Object, "output schema")?
+      let properties = tool.field("inputSchema")?.get_field("properties")?
+      if !host || (properties is .Some(props) && props.get_field("path")?.is_some()) {
+        require(raw(tool)? == fileDefinition(name)?, "unqualified native definition")?
+      }
+    }
+    if tool.get_field("freeform")? is .Some(freeform) {
+      fields(freeform, ["type", "field"])?
+      require(string(freeform, "type")? == "text", "freeform type")?
+      let key = string(freeform, "field")?
+      let field = tool.field("inputSchema")?.field("properties")?.field(key)?
+      require(string(field, "type")? == "string", "freeform text field")?
     }
     require(!name.is_empty() && !names.contains(name), "unique tool name")?
     require(name.byte(0) < 48 || name.byte(0) > 57, "tool key ordering")?
@@ -34,6 +53,14 @@ priv fn definitions(input: std.json.Cursor) -> Definitions fails { std.json.Bad,
 
 /// Snapshot.execute input with the definition Map carried as ordered entries.
 pub fn toolRequest(call: str, tools: str) -> str fails { std.json.Bad, Unsupported } {
+  snapshotRequest(call, tools, false)?
+}
+
+pub fn primaryTool(call: str, tools: str) -> str fails { std.json.Bad, Unsupported } {
+  snapshotRequest(call, tools, true)?
+}
+
+priv fn snapshotRequest(call: str, tools: str, host: bool) -> str fails { std.json.Bad, Unsupported } {
   let args = document(call)?
   fields(args, ["sessionID", "agent", "messageID", "call"])?
   let _ = string(args, "sessionID")?
@@ -44,7 +71,7 @@ pub fn toolRequest(call: str, tools: str) -> str fails { std.json.Bad, Unsupport
   require(string(event, "type")? == "tool-call", "tool-call")?
   let _ = string(event, "id")?
   let _ = event.field("input")?
-  let defs = definitions(document(tools)?)?
+  let defs = snapshotDefinitions(document(tools)?, host)?
   require(defs.names.contains(string(event, "name")?), "advertised tool")?
   "${call[0..call.len()-1]},\"definitions\":${defs.entries}}"
 }
@@ -69,6 +96,14 @@ fn normalizedResult(result: std.json.Cursor) fails { std.json.Bad, Unsupported }
   metadata(result)?
   let .Some(output) = result.get_field("output")? else { return }
   if output.kind()? == std.json.Kind.Str { return }
+  if output.get_field("exitCode")?.is_some() {
+    fields(output, ["exitCode", "truncated", "wallTimeSeconds", "output"])?
+    let _ = output.field("exitCode")?.as_i64()?
+    let _ = output.field("wallTimeSeconds")?.as_f64()?
+    let _ = string(output, "output")?
+    require(!output.field("truncated")?.as_bool()?, "shell truncation")?
+    return
+  }
   fields(output, ["type", "offset", "next", "content"])?
   require(string(output, "type")? == "text", "file output")?
   require(output.field("offset")?.as_u64()? > 0, "read offset")?

@@ -1,0 +1,59 @@
+namespace runner.runtime
+
+layer RetryHost: Host {
+  let calls: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+  fn load(step: u64) -> Loaded {
+    assert step == 1
+    let count = calls.fetch_add(1, .Relaxed) + 1
+    assert count <= 3
+    Loaded { settings: settings(), context: .Some(count) }
+  }
+  fn messageID() -> str {
+    assert calls.load(.Relaxed) == 0
+    "msg_retry"
+  }
+  fn now() -> u64 { 100 }
+  fn random() -> f64 { 0.5 }
+  fn sleep(milliseconds: u64) {
+    if calls.load(.Relaxed) == 1 { assert milliseconds == 2000 }
+    else { assert milliseconds == 4000 }
+  }
+  fn snapshotReady() -> bool { false }
+  fn execute(request: str) -> Execution fails { runner.Unsupported } {
+    fail runner.Unsupported { reason: "unexpected tool" }
+  }
+}
+
+layer Busy: runner.provider.AI {
+  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 {
+    assert !request.contains("\"role\":\"assistant\"")
+    context ?? 0
+  }
+  fn pull(mut handle: u64) -> runner.provider.Read {
+    if handle < 3 {
+      return .Failed(r#"{"_tag":"AI.Error","reason":{"_tag":"RateLimit","message":"busy"}}"#)
+    }
+    handle += 1
+    match handle {
+      4 => .Event(r#"{"type":"text-start","id":"t"}"#)
+      5 => .Event(r#"{"type":"text-delta","id":"t","text":"finally"}"#)
+      6 => .Event(r#"{"type":"text-end","id":"t"}"#)
+      7 => .Event(r#"{"type":"finish","reason":"stop"}"#)
+      _ => .Eof
+    }
+  }
+  fn close(handle: u64) { assert handle == 1 || handle == 2 || handle == 8 }
+}
+
+test "retry refreshes settings without consuming new prompt or assistant ids" {
+  provide { RetryHost, Busy, Sink } {
+    let turn = fresh()?
+    run(mut turn)?
+    assert turn.session.exit.contains("\"_tag\":\"Success\"")
+    assert turn.session.replay.decisions.len() == 3
+    assert turn.session.replay.sleeps.len() == 2
+    assert turn.session.replay.events[4].kind == "session.retry.scheduled"
+    assert turn.session.replay.events[4].data.contains("\"at\":2100")
+    assert turn.session.replay.events[6].data.contains("\"at\":4100")
+  }
+}

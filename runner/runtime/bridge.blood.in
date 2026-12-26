@@ -1,0 +1,45 @@
+namespace acp
+
+test "supervised Heme read waits for a scoped decision" {
+  provide { std.sys.Host } {
+    let cwd = std.os.env("LAB")?
+    let config = std.os.env("HEME_SESSION")?
+    let worker = open_env(std.os.env("WORKER")?, [], cwd, ["HEME_SESSION=$config"])?
+    defer worker.close()
+    let choice = std.os.env("CHOICE")?
+    let s = session(THREAD)
+    worker.send(s.begin(cwd, "", "")?)?
+    let asked = false
+    let completed = false
+    let stop = ""
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 10000000000 {
+      let .Some(line) = worker.poll()? else { continue }
+      let step = s.receive(line)?
+      if step.send != "" { worker.send(step.send)? }
+      if step.ready {
+        assert s.native_id() == "ses_live"
+        worker.send(s.prompt(TURN, "", "/ literal slash")?)?
+      }
+      if step.fact != "" {
+        assert !asked && !completed
+        asked = true
+        for i in 0..5 { assert worker.poll()?.is_none() }
+        if choice == "cancel" {
+          worker.send(s.cancel()?)?
+        } else {
+          let request = std.json.Cursor.new(step.fact).field("request")?.as_str()?
+          let row = ROW.replace("165eb8e3-71d4-5564-a1a2-a9e39bd1114f", request).replace("\"no\"", std.json.encode(choice))
+          worker.send(s.resolve(THREAD, row)?)?
+        }
+      }
+      if step.update != "" && std.json.Cursor.new(step.update).str_or("status", "")? == "completed" {
+        assert asked && choice == "once"
+        completed = true
+      }
+      if step.stop != "" { stop = step.stop.clone(); break }
+    }
+    assert asked && completed == (choice == "once")
+    if choice == "once" { assert stop == "end_turn" } else { assert stop == "cancelled" }
+  }
+}

@@ -1,0 +1,131 @@
+namespace acp
+
+struct CompletedRead {
+  before: str
+  call: str
+  result: str
+}
+
+struct History {
+  reads: Vec<CompletedRead> = []
+  slots: Vec<str> = []
+  used: u64 = 0
+  rows: str = ""
+}
+
+fn promptSlots(next: std.json.Cursor) -> Vec<str> fails { std.json.Bad, std.Malformed } {
+  if next.kind()? is .Object { return [raw(next)?] }
+  let items = next
+  let slots = Vec.new<str>()
+  while items.next_elem()? is .Some(item) { slots.push(raw(item)?) }
+  move slots
+}
+
+// Insert the already projected local call and result before their final answer.
+// Session.messages in the text adapter remains responsible for the text pairs.
+priv fn restoreReads(mut admitted: runner.outer.Session, history: History)
+    fails { std.json.Bad, Invalid } {
+  if history.reads.is_empty() { return }
+  let messages = Vec.new<str>()
+  let i: u64 = 0
+  for message in admitted.messages {
+    if i < history.reads.len() && std.json.Cursor.new(message).field("id")?.as_str()? == history.reads[i].before {
+      messages.push(history.reads[i].call.clone())
+      messages.push(history.reads[i].result.clone())
+      i += 1
+    }
+    messages.push(message.clone())
+  }
+  if i != history.reads.len() { fail Invalid {} }
+  admitted.messages = move messages
+}
+
+priv fn exchange(turn: runner.runtime.Turn, host: std.json.Cursor, inbox: str, text: str, mut history: History) -> str
+    fails { std.json.Bad, std.Malformed } {
+  let decisions = turn.session.replay.decisions
+  if decisions.is_empty() || decisions.len() > 2 ||
+      std.json.Cursor.new(turn.session.exit).field("_tag")?.as_str()? != "Success" { return "" }
+  for decision in decisions { if !(decision is .Finished) { return "" } }
+  let read = false
+  let continued = false
+  let content = Vec.new<str>()
+  let assistant = ""
+  for row in turn.session.replay.events {
+    if row.kind.starts_with("session.reasoning.") || row.kind == "session.step.failed" { return "" }
+    let data = std.json.Cursor.new(row.data)
+    if row.kind.starts_with("session.tool.") {
+      if continued || row.kind == "session.tool.failed" { return "" }
+      if row.kind == "session.tool.input.started" && data.field("name")?.as_str()? != "read" { return "" }
+      if row.kind == "session.tool.success" {
+        if read || data.field("executed")?.as_bool()? || data.field("metadata")?.bool_or("truncated", false)? {
+          return ""
+        }
+        read = true
+      }
+    }
+    if row.kind == "session.text.ended" {
+      if data.get_field("native")?.is_some() { return "" }
+      let value = raw(data.field("text")?)?
+      content.push("{\"type\":\"text\",\"text\":$value}")
+    }
+    if row.kind == "session.step.ended" {
+      let finish = data.field("finish")?.as_str()?
+      if finish == "tool-calls" && read && !continued {
+        continued = true
+        content = []
+        continue
+      }
+      if finish != "stop" { return "" }
+      assistant = data.field("assistantMessageID")?.as_str()?
+    }
+  }
+  if assistant.is_empty() || content.is_empty() { return "" }
+  if read != continued || continued != (decisions.len() == 2) { return "" }
+  if continued {
+    let messages = turn.session.messages
+    let n = messages.len()
+    if n < 3 || !host.bool_or("read", false)? { return "" }
+    history.reads.push(CompletedRead {
+      before: assistant.clone(), call: messages[n-2].clone(), result: messages[n-1].clone()
+    })
+  }
+  let model = raw(host.field("settings")?.field("model")?.field("ref")?)?
+  let user = std.json.encode(inbox)
+  let reply = "{\"type\":\"assistant\",\"id\":${std.json.encode(assistant)},\"finish\":\"stop\",\"model\":$model,\"content\":[${std.text.join(content, ",")}]}"
+  let prompt = "{\"type\":\"user\",\"id\":$user,\"text\":${std.json.encode(text)}}"
+  "$reply,$prompt"
+}
+
+fn supervised_prompt(config: str, session: str, text: str, mut history: History) -> str
+    needs { Input, std.sys.Stdio, runner.provider.AI, runner.runtime.Host }
+    fails { Invalid, std.json.Bad, std.Malformed, runner.Unsupported, runner.outer.InvalidRecording, runner.request.Unsupported } {
+  let host = std.json.Cursor.new(config)
+  let .Some(next) = host.get_field("nextPrompt")? else { return run_prompt(config, session, text)? }
+  let first = history.rows.is_empty()
+  if first { history.slots = promptSlots(next)? }
+  let admission = if first { host } else { std.json.Cursor.new(history.slots[history.used-1]) }
+  let inbox = admission.field("inboxID")?.as_str()?
+  let created = admission.field("created")?.as_str()?
+  let admitted = if first {
+    runner.outer.admit(session, inbox, text, created, raw(host.field("delta")?)?)?
+  } else {
+    let target = host.field("settings")?.field("model")?.field("model")?
+    let snapshot = "{\"sessionID\":${std.json.encode(session)},\"messages\":[${history.rows}]}"
+    runner.session.resume(session, inbox, text, created, "{}", snapshot, target, "")?
+  }
+  restoreReads(mut admitted, history)?
+  let turn = runner.runtime.open(move admitted)
+  let state = std.sync.Mutex.new(Call {})
+  defer release(move state)
+  drive(mut turn, session, host.field("cwd")?.as_str()?, state)?
+  let result = response(turn)?
+  let pair = if history.used < history.slots.len() { exchange(turn, host, inbox, text, mut history)? } else { "" }
+  if pair.is_empty() {
+    history.rows = ""
+  } else {
+    if !first { pair.push(","); pair.push(history.rows) }
+    history.rows = move pair
+    history.used += 1
+  }
+  move result
+}

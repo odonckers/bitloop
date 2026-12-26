@@ -1,0 +1,66 @@
+namespace runner.runtime
+
+pub struct Turn {
+  session: runner.outer.Session
+  priv sent: u64 = 0
+}
+
+pub struct Pending {
+  stream: runner.Stream
+  terminal: runner.provider.Read
+  header: str
+}
+
+pub fn deliver(mut turn: Turn) needs { runner.provider.Publications } fails { runner.Unsupported } {
+  while turn.sent < turn.session.replay.events.len() {
+    runner.provider.Publications.publish(turn.session.replay.events[turn.sent])?
+    turn.sent += 1
+  }
+}
+
+pub fn flush(mut turn: Turn, mut stream: runner.Stream)
+    needs { runner.provider.Publications } fails { runner.Unsupported, runner.outer.InvalidRecording } {
+  runner.outer.observe(mut turn.session, runner.drain(mut stream))?
+  deliver(mut turn)?
+}
+
+pub fn consume(mut turn: Turn, settings: str, header: str, context: Option<u64>) -> Pending
+    needs { runner.provider.AI, runner.provider.Publications }
+    fails { std.json.Bad, std.Malformed, runner.outer.InvalidRecording, runner.Unsupported, runner.request.Unsupported } {
+  let doc = std.json.Cursor.new(header)
+  let config = std.json.Cursor.new(settings)
+  let model = config.field("model")?
+  if doc.field("sessionID")?.as_str()? != turn.session.id ||
+      doc.field("agent")?.as_str()? != config.field("agent")?.as_str()? ||
+      std.text.from_utf8_slice(doc.field("model")?.raw()?)? != std.text.from_utf8_slice(model.field("ref")?.raw()?)? ||
+      std.text.from_utf8_slice(doc.field("cost")?.raw()?)? != std.text.from_utf8_slice(model.field("cost")?.raw()?)? {
+    fail runner.outer.InvalidRecording { reason: "attempt settings mismatch" }
+  }
+  let call = runner.outer.primaryAttempt(mut turn.session, settings, context, doc.bool_or("lastStep", false)?, doc.str_or("endsTurnTool", "")?)?
+  let stream = runner.provider.start(header, call)?
+  deliver(mut turn)?
+  let handle = runner.provider.AI.stream(call.request, call.options, call.context)?
+  defer runner.provider.AI.close(handle)
+  loop {
+    let read = runner.provider.pull(mut stream, mut handle)?
+    if read is .Event(_) {
+      flush(mut turn, mut stream)?
+    } else {
+      return Pending { stream: move stream, terminal: move read, header: header.clone() }
+    }
+  }
+}
+
+pub fn settle(mut turn: Turn, header: str, move result: runner.Attempt,
+    clock: Option<runner.outer.WaitClock>, interruptor: Option<u64>)
+    needs { runner.provider.Publications }
+    fails { std.json.Bad, std.Malformed, runner.outer.InvalidRecording, runner.Unsupported } {
+  let tape = runner.outer.Tape { input: header.clone(), clock }
+  runner.outer.acceptSettled(mut turn.session, tape, move result, interruptor)?
+  deliver(mut turn)?
+}
+
+/// Start delivery from a newly admitted session, including the inbox events.
+pub fn open(move session: runner.outer.Session) -> Turn {
+  Turn { session: move session }
+}

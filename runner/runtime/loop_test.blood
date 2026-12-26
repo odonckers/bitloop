@@ -1,0 +1,26 @@
+namespace runner.runtime
+
+test "mismatched sessions and peer history never open a model stream" {
+  let turn = fresh()?
+  let host = settings()
+  for config in [host.replace("ses_live", "ses_other"), host.replace("\"system\":[]", "\"messages\":[],\"system\":[]")] {
+    let refused = try {
+      runner.outer.nextPrimary(mut turn.session, config, .None)?
+      false
+    } catch { runner.outer.InvalidRecording { .. } => true, _ => ? }
+    assert refused
+  }
+  let valid = runner.outer.nextPrimary(mut turn.session, host, .None)?
+  assert valid.request.contains("雪")
+}
+
+test "unadvertised tools cannot reach the native host" {
+  let stream = runner.begin(header())?
+  runner.feed(mut stream, r#"{"type":"tool-call","name":"edit","id":"e","input":{"path":"value.js"}}"#)?
+  let host = settings().replace("\"system\":[]", "\"system\":[],\"tools\":{\"definitions\":[]}")
+  let refused = try {
+    runner.deferredRequest(stream, host)?
+    false
+  } catch { runner.request.Unsupported { part } => part == "advertised tool", _ => ? }
+  assert refused
+}
