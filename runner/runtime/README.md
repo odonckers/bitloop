@@ -10,13 +10,14 @@ entry point.
 
 On Linux use Blood 0.0.22, Clang 19, libcurl development headers with
 curl_easy_header and Python 3.11+. The reference also needs Bun 1.4.4.
-Run from a clean checkout. [stage.sh](stage.sh) archives HEAD and fetches
-missing adapter commits from odonckers/heme. Only the staged workspace
+Run from a clean checkout. [stage.sh](stage.sh) archives the runner and
+ACP sender together from HEAD. Only the staged workspace
 exposes Curl and grants the ACP package access to its FFI.
 
 ```sh
 set -eu
 lab=$(mktemp -d)
+bash acp/tests/correlation.sh
 bash runner/runtime/build.sh "$lab/heme"
 python3 -B runner/runtime/http_test.py "$lab/heme"
 python3 -B runner/runtime/two_test.py "$lab/heme"
@@ -53,6 +54,16 @@ Keep assistantIDs and permissionIDs in allocation order. The transport
 accepts host-provided HEME_CHAT_TOKEN separately for HTTPS. Tests use
 unauthenticated IPv4 loopback only. Never put a credential in the model,
 prompt, URL, ACP input or command arguments.
+
+For optional ACP v1 turn correlation, send
+`initialize.params.clientCapabilities._meta["botd.sh/turnCorrelationV1"] = true`.
+Require the same flag in `result.agentCapabilities._meta` before using it.
+On every negotiated prompt set `params._meta["botd.sh/turnId"]` to the
+canonical committed turn UUID. Missing or invalid IDs return -32602 before
+admission. Every update and permission request echoes that prompt's ID
+in the same field. Prompt results and permission replies keep their JSON-RPC
+IDs. Without an echo, use one turn per worker for unambiguous attribution.
+The linked single-turn `acp.serve` retains its original unnegotiated interface.
 
 By default the worker accepts one prompt. For sequential prompts, supply
 `nextPrompt` as an ordered array of additional host admissions such as
