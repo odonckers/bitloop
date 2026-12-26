@@ -96,11 +96,15 @@ priv fn binding() -> Binding needs { std.sys.Env }
     }
   }
   if host.get_field("nextPrompt")? is .Some(next) {
-    unique_fields(next)?
-    let id = next.field("inboxID")?.as_str()?
-    if !id.starts_with("msg_") || id.len() <= 4 || !seen.insert(id) ||
-        next.field("created")?.as_str()?.is_empty() { fail Invalid {} }
-    let _ = nextID(config, "assistantIDs", 1, "msg_") ?? fail Invalid {}
+    let slots = promptSlots(next)?
+    for i in 0..slots.len() {
+      let slot = std.json.Cursor.new(slots[i])
+      unique_fields(slot)?
+      let id = slot.field("inboxID")?.as_str()?
+      if !id.starts_with("msg_") || id.len() <= 4 || !seen.insert(id) ||
+          slot.field("created")?.as_str()?.is_empty() { fail Invalid {} }
+      let _ = nextID(config, "assistantIDs", i+1, "msg_") ?? fail Invalid {}
+    }
   }
   let fiber = host.field("fiberID")?.as_u64()?
   let watch = host.bool_or("watchStdin", false)?

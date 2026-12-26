@@ -42,6 +42,8 @@ class Handler(BaseHTTPRequestHandler):
             frames = [({"tool_calls": [call]}, "tool_calls")]
         else:
             frames = [({"content": "café "}, None), ({"content": "雪"}, "stop")]
+        if self.server.mode == "ordered":
+            frames = [({"content": f"café {len(self.server.posts)} "}, None), ({"content": "雪"}, "stop")]
         if self.server.mode == "reasoning":
             frames.insert(0, ({"reasoning_content": "synthetic thought"}, None))
         for delta, reason in frames:

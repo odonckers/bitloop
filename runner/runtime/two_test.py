@@ -25,23 +25,30 @@ def exchange(proc, key, method, **params):
         chunks.append((update["messageId"], update["content"]["text"]))
 
 
-def check(worker, root, server, enabled, mode="text"):
+PROMPTS = ["Remember λ", "Repeat it", "Again?", 'Last\n"雪"']
+
+
+def check(worker, root, server, count, mode="text", oracle=None):
     server.posts = []
     server.mode = mode
     host = session_config(root, server, "text")
     host["watchStdin"] = True
-    if enabled:
-        host["nextPrompt"] = dict(inboxID="msg_next", created="1970-01-01T00:00:01.000Z")
+    host["inboxID"] = "msg_history_1"
+    host["assistantIDs"] = [f"msg_history_{2*i+2}" for i in range(count)]
+    slots = [dict(inboxID=f"msg_history_{2*i+1}", created=f"1970-01-01T00:00:0{i}.000Z")
+             for i in range(1, count)]
+    if slots:
+        host["nextPrompt"] = slots[0] if count == 2 else slots
     with subprocess.Popen([worker], stdin=-1, stdout=-1, stderr=-1, bufsize=0,
                           env={"HEME_SESSION": compact(host)}) as proc:
         try:
             assert exchange(proc, 1, "initialize", protocolVersion=1)[0]["result"]["protocolVersion"] == 1
             assert exchange(proc, 2, "session/new", cwd=root, mcpServers=[])[0]["result"]["sessionId"] == "ses_live"
             expected = []
-            for i, text in enumerate(('Remember λ\n"one"', "Repeat it", "Again?")):
+            for i, text in enumerate([*PROMPTS, "extra"]):
                 row, chunks = exchange(proc, i+3, "session/prompt", sessionId="ses_live",
                                        prompt=[dict(type="text", text=text)])
-                if i == 1 + (enabled and mode == "text"):
+                if i == count or (mode == "reasoning" and i == 1):
                     assert row["error"]["code"] == -32602 and not chunks and len(server.posts) == i
                     break
                 assert row.get("result", {}).get("stopReason") == "end_turn", row
@@ -49,7 +56,7 @@ def check(worker, root, server, enabled, mode="text"):
                     assert chunks.pop(0)[1] == "synthetic thought"
                 assert {key for key, _ in chunks} == {host["assistantIDs"][i]}
                 reply = "".join(piece for _, piece in chunks)
-                assert reply == "café 雪"
+                assert reply == (f"café {i+1} 雪" if mode == "ordered" else "café 雪")
                 expected.append(dict(role="user", content=text))
                 assert len(server.posts) == i+1
                 path, headers, body = server.posts[i]
@@ -59,6 +66,8 @@ def check(worker, root, server, enabled, mode="text"):
                     system = messages[0]
                     assert system["role"] == "system"
                 assert messages == [system, *expected], messages
+                if oracle:
+                    assert (messages[1:], chunks) == oracle[i]
                 expected.append(dict(role="assistant", content=reply))
             out, err = proc.communicate(timeout=5)
             assert not out and not err and proc.returncode == 0
@@ -75,8 +84,9 @@ if __name__ == "__main__":
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             worker = str(Path(sys.argv[1]).resolve())
-            check(worker, root, server, False)
-            check(worker, root, server, True)
-            check(worker, root, server, True, "reasoning")
+            check(worker, root, server, 1)
+            check(worker, root, server, 2)
+            check(worker, root, server, 4, "ordered")
+            check(worker, root, server, 4, "reasoning")
         finally:
             server.shutdown()

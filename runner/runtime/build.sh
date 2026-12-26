@@ -11,9 +11,9 @@ cp runner/runtime/followup.blood.in acp/followup.blood
 # Bind the staged dispatcher to the process-local history slot.
 sed -i.bak '
   /let phase = Phase.Start/a\
-  let history = ""
+  let history = History {}
   s/run_prompt(config, session, text)/supervised_prompt(config, session, text, mut history)/
-  s/phase = .Done/if history.is_empty() { phase = .Done }/
+  s/phase = .Done/if history.rows.is_empty() { phase = .Done }/
 ' acp/main.blood
 echo 'Workspace { members: ["runner", "acp"] }' > workspace.blood
 sed 's/^extern service Curl/pub extern service Curl/' runner/provider/chat/transport.blood.in > runner/provider/chat/native.blood
