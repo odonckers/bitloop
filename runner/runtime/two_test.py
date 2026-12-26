@@ -1,6 +1,7 @@
 """Exercise sequential prompts in a single live ACP process."""
 import json
 from pathlib import Path
+import runpy
 import select
 import subprocess
 import sys
@@ -26,6 +27,43 @@ def exchange(proc, key, method, **params):
 
 
 PROMPTS = ["Remember λ", "Repeat it", "Again?", 'Last\n"雪"']
+
+
+def fork_turns(source):
+    # Reuse the pinned session test. Change only stimulus, length and capture.
+    repo = Path(__file__).resolve().parents[2]
+    pin = "81b88f5eae2bbc7489d02b9cc7ac7edda9f69257"
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        archive = subprocess.check_output(["git", "archive", pin, "runner/session",
+                                           "compatibility/opencode/fixture.py"], cwd=repo)
+        subprocess.run(["tar", "xf", "-"], input=archive, cwd=work, check=True)
+        scenario = work / "runner/session/turn.ts"
+        script = scenario.read_text().replace('["Remember λ", "Repeat it", "Again?"]', compact(PROMPTS))
+        start = script.index('      { type: "text-delta"')
+        end = script.index("      StreamEvent.finish", start)
+        script = script[:start] + '''      { type: "text-delta", id: "a", text: `café ${rows.length + 1} ` },
+      { type: "text-delta", id: "a", text: "雪" },
+      { type: "text-end", id: "a" },
+''' + script[end:]
+        script = script.replace("toBe(3)", "toBe(4)").replace("rows.push({ history,",
+            "rows.push({ request: s.requests[rows.length], history,")
+        scenario.write_text(script)
+        capture = runpy.run_path(str(scenario.with_name("compare.py")))["capture"]
+        out = work / "capture"
+        out.mkdir()
+        rows = capture(source, out)["rows"]
+        assert len(rows) == len(PROMPTS)
+        result = []
+        for row in rows:
+            messages = [dict(role=m["role"], content="".join(p["text"] for p in m["content"]))
+                        for m in row["request"]["messages"]]
+            publications = [json.loads(line)["publish"] for line in row["trace"].splitlines()
+                            if "publish" in json.loads(line)]
+            chunks = [(data["assistantMessageID"], data["delta"]) for event, data in publications
+                      if event["type"] == "session.text.delta"]
+            result.append((messages, chunks))
+        return result
 
 
 def check(worker, root, server, count, mode="text", oracle=None):
@@ -78,15 +116,18 @@ def check(worker, root, server, count, mode="text", oracle=None):
 
 
 if __name__ == "__main__":
-    if not __debug__:
-        sys.exit("assertions required")
+    if not __debug__ or len(sys.argv) not in (2, 3):
+        sys.exit("usage: python3 -B two_test.py WORKER [OPENCODE]")
+    oracle = fork_turns(Path(sys.argv[2]).resolve()) if len(sys.argv) == 3 else None
     with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             worker = str(Path(sys.argv[1]).resolve())
             check(worker, root, server, 1)
             check(worker, root, server, 2)
-            check(worker, root, server, 4, "ordered")
+            check(worker, root, server, 4, "ordered", oracle)
+            if oracle:
+                print("Four fork message sequences and ordered text publications matched")
             check(worker, root, server, 4, "reasoning")
         finally:
             server.shutdown()

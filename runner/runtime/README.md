@@ -38,6 +38,7 @@ python3 -B runner/runtime/http_test.py "$lab/heme" "$lab/botd"
 checkout_pin opencode 1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
 (cd "$lab/opencode" && bun install --frozen-lockfile --ignore-scripts)
 python3 -B runner/runtime/compare.py "$lab/opencode"
+python3 -B runner/runtime/two_test.py "$lab/heme" "$lab/opencode"
 ```
 
 ## Contract
@@ -52,13 +53,17 @@ accepts host-provided HEME_CHAT_TOKEN separately for HTTPS. Tests use
 unauthenticated IPv4 loopback only. Never put a credential in the model,
 prompt, URL, ACP input or command arguments.
 
-By default the worker accepts one prompt. For a second sequential prompt,
-reserve two assistant IDs and add `"nextPrompt":{"inboxID":"msg_next","created":"1970-01-01T00:00:01.000Z"}`
-to HEME_SESSION with a fresh ID and host timestamp. Wait for the first
-result. Only a single successful plain text step with finish stop can
-continue. The worker passes that exchange to runner.session.resume with
-unchanged instructions and model. No tool, reasoning, retry or interrupted
-history is replayed. No state survives exit. Further prompts return -32602.
+By default the worker accepts one prompt. For sequential prompts, supply
+`nextPrompt` as an ordered array of additional host admissions such as
+`[{"inboxID":"msg_next","created":"1970-01-01T00:00:01.000Z"}]`.
+A single object still reserves one follow-up. Reserve a distinct assistant
+ID for every prompt. Wait for each result before sending the next prompt.
+
+Each single-step text reply with finish stop extends the in-memory history.
+The model and instructions stay fixed. Exhausted admissions, tools, reasoning,
+retries, native metadata or interruption end continuation. Further prompts
+return -32602. No state survives exit. The optional fork comparison checks
+ordered user and assistant text and each published text delta with its ID.
 
 A literal slash or a slash followed by whitespace is text. A leading
 slash command such as /help returns -32602 before any provider request.
@@ -102,6 +107,6 @@ This does not establish byte parity for HTTP errors or all ACP output.
 Unqualified areas include parallel tool fibers, scheduling before provider EOF,
 retained large outputs, compaction, full context recovery, hooks beyond
 identity, retry interruption during sleep, location handoff, persistent
-grants, longer sessions, real providers, Mac and full daemon supervision. The
+grants, persistent sessions, real providers, Mac and full daemon supervision. The
 library handles deferred serial tool completion. The host must only advertise
 tools it can execute. No Codex adapter or Wire changes are included.
