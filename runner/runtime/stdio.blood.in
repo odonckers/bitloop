@@ -7,10 +7,9 @@ priv fn nextID(config: str, key: str, index: u64, prefix: str) -> str fails { st
   move id
 }
 
-layer Live(config: str, settings: str, cwd: str, fiber: u64): runner.runtime.Host
+layer Live(config: str, settings: str, cwd: str, fiber: u64, turn_id: str,
+    messages: std.sync.Atomic<u64>, permissions: std.sync.Atomic<u64>): runner.runtime.Host
     needs { Input, std.sys.Stdio, runner.tools.Files, std.sys.Clock, std.sys.Random } {
-  let messages: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
-  let permissions: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
   fn load(step: u64) -> runner.runtime.Loaded {
     runner.runtime.Loaded { settings: settings.clone(), context: .Some(fiber) }
   }
@@ -28,7 +27,7 @@ layer Live(config: str, settings: str, cwd: str, fiber: u64): runner.runtime.Hos
   fn snapshotReady() -> bool { false }
   fn execute(request: str) -> runner.runtime.Execution fails { runner.Unsupported } {
     let id = nextID(config, "permissionIDs", permissions.fetch_add(1, .Relaxed), "per_") ?? fail runner.Unsupported { reason: "permission id required" }
-    provide { Approval(request, cwd, id) } {
+    provide { Approval(request, cwd, id), ScopedApproval(request, cwd, id, turn_id) } {
       let policy = runner.permission.ToolPolicy { root: cwd.clone(), rules: "[]" }
       let exit = runner.tools.native.execute(policy, request) ?? fail runner.Unsupported { reason: "read adapter" }
       let cancelled = cancelledExit(exit) ?? fail runner.Unsupported { reason: "read exit" }
@@ -130,14 +129,33 @@ priv fn sessionID(settings: str) -> str fails { std.json.Bad } {
   std.json.Cursor.new(settings).field("session")?.field("id")?.as_str()?
 }
 
+layer LiveDriver(host: Binding): PromptDriver
+    needs { Input, std.sys.Stdio, runner.tools.Files, std.sys.Clock, std.sys.Random, runner.provider.AI } {
+  let messages: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+  let permissions: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+  fn run(mut turn: runner.runtime.Turn, session: str, cwd: str, turn_id: str)
+      fails { std.json.Bad, std.Malformed, runner.Unsupported, runner.outer.InvalidRecording, runner.request.Unsupported } {
+    provide { Live(host.config, host.settings, cwd, host.fiber, turn_id, messages, permissions) } {
+      drive(mut turn, session, cwd, turn_id)?
+    }
+  }
+}
+
+priv fn serveLive(host: Binding) -> u8
+    needs { Input, std.sys.Stdio, runner.tools.Files, std.sys.Clock, std.sys.Random, runner.provider.AI } {
+  provide { LiveDriver(host) } {
+    try { dispatch(host.config, true)?; 0 } catch { _ => 1 }
+  }
+}
+
 priv fn serveHost(host: Binding, reader: std.sync.Mutex<Reader>) -> u8
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, runner.provider.AI } {
-  provide { Pipe(reader), runner.tools.Local, Live(host.config, host.settings, host.cwd, host.fiber) } {
+  provide { Pipe(reader), runner.tools.Local } {
     if host.cancel == 0 {
       let session = sessionID(host.settings) ?? return 1
-      provide { Duplex(reader, session, host.fiber) } { return serve(host.config) }
+      provide { Duplex(reader, session, host.fiber) } { return serveLive(host) }
     }
-    serve(host.config)
+    serveLive(host)
   }
 }
 

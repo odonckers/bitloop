@@ -96,11 +96,11 @@ priv fn exchange(turn: runner.runtime.Turn, host: std.json.Cursor, inbox: str, t
   "$reply,$prompt"
 }
 
-fn supervised_prompt(config: str, session: str, text: str, mut history: History) -> str
-    needs { Input, std.sys.Stdio, runner.provider.AI, runner.runtime.Host }
+fn supervised_prompt(config: str, session: str, text: str, turn_id: str, mut history: History) -> str
+    needs { PromptDriver }
     fails { Invalid, std.json.Bad, std.Malformed, runner.Unsupported, runner.outer.InvalidRecording, runner.request.Unsupported } {
   let host = std.json.Cursor.new(config)
-  let .Some(next) = host.get_field("nextPrompt")? else { return run_prompt(config, session, text)? }
+  let .Some(next) = host.get_field("nextPrompt")? else { return run_prompt(config, session, text, turn_id)? }
   let first = history.rows.is_empty()
   if first { history.slots = promptSlots(next)? }
   let admission = if first { host } else { std.json.Cursor.new(history.slots[history.used-1]) }
@@ -115,9 +115,7 @@ fn supervised_prompt(config: str, session: str, text: str, mut history: History)
   }
   restoreReads(mut admitted, history)?
   let turn = runner.runtime.open(move admitted)
-  let state = std.sync.Mutex.new(Call {})
-  defer release(move state)
-  drive(mut turn, session, host.field("cwd")?.as_str()?, state)?
+  PromptDriver.run(mut turn, session, host.field("cwd")?.as_str()?, turn_id)?
   let result = response(turn)?
   let pair = if history.used < history.slots.len() { exchange(turn, host, inbox, text, mut history)? } else { "" }
   if pair.is_empty() {

@@ -88,7 +88,7 @@ fn answer(line: str, session: str, pending: str) -> str fails { Invalid, std.jso
   "reject"
 }
 
-fn ask(session: str, pending: str, tool: str) -> str
+fn ask(session: str, pending: str, tool: str, turn_id: str) -> str
     needs { Input, std.sys.Stdio } fails { Invalid, std.json.Bad, std.sys.IoError } {
   let doc = std.json.Cursor.new(tool)
   unique_fields(doc)?
@@ -98,7 +98,7 @@ fn ask(session: str, pending: str, tool: str) -> str
   let reject = r#"{"optionId":"reject","kind":"reject_once","name":"Reject"}"#
   let sid = std.json.encode(session)
   let id = std.json.encode(pending)
-  let params = "{\"sessionId\":$sid,\"toolCall\":$tool,\"options\":[$allow,$reject]}"
+  let params = "{\"sessionId\":$sid,\"toolCall\":$tool,\"options\":[$allow,$reject]${turn_meta(turn_id)}}"
   send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/request_permission\",\"params\":$params}")?
   let .Some(line) = Input.next()? else { fail Invalid {} }
   answer(line, session, pending)?

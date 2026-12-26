@@ -16,8 +16,10 @@ fn unsupported(id: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 enum Phase { Start, Initialized, Open, Done }
 
-fn dispatch(config: str) needs { Input, std.sys.Stdio, runner.provider.AI, runner.runtime.Host }
+fn dispatch(config: str, allow: bool) needs { Input, std.sys.Stdio, PromptDriver }
     fails { Invalid, std.json.Bad, std.Malformed, std.sys.IoError } {
+  let correlated = false
+  let admitted = Set.new<str>()
   let phase = Phase.Start
   let session = ""
   while Input.next()? is .Some(line) {
@@ -28,7 +30,9 @@ fn dispatch(config: str) needs { Input, std.sys.Stdio, runner.provider.AI, runne
     let params = rpc.field("params")?
     unique_fields(params)?
     if phase is .Start && method == "initialize" && params.field("protocolVersion")?.as_u64()? == 1 {
-      respond(id, r#"{"protocolVersion":1,"agentCapabilities":{}}"#)?
+      correlated = allow && (offered(params) ?? false)
+      let caps = if correlated { r#"{"_meta":{"botd.sh/turnCorrelationV1":true}}"# } else { "{}" }
+      respond(id, "{\"protocolVersion\":1,\"agentCapabilities\":$caps}")?
       phase = .Initialized
     } else if phase is .Initialized && method == "session/new" {
       let host = std.json.Cursor.new(config)
@@ -44,7 +48,9 @@ fn dispatch(config: str) needs { Input, std.sys.Stdio, runner.provider.AI, runne
     } else if phase is .Open && method == "session/prompt" &&
         params.field("sessionId")?.as_str()? == session {
       let text = prompt_text(params) ?? { unsupported(id)?; continue }
-      let result = run_prompt(config, session, text) ?? {
+      let turn_id = origin(params, correlated) ?? { unsupported(id)?; continue }
+      if correlated && !admitted.insert(turn_id.clone()) { unsupported(id)?; continue }
+      let result = run_prompt(config, session, text, turn_id) ?? {
         send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Runner failed\"}}")?
         fail Invalid {}
       }
@@ -57,5 +63,5 @@ fn dispatch(config: str) needs { Input, std.sys.Stdio, runner.provider.AI, runne
 }
 
 pub fn serve(config: str) -> u8 needs { Input, std.sys.Stdio, runner.provider.AI, runner.runtime.Host } {
-  try { dispatch(config)?; 0 } catch { _ => 1 }
+  provide { Linked } { try { dispatch(config, false)?; 0 } catch { _ => 1 } }
 }

@@ -1,0 +1,30 @@
+namespace acp
+
+layer Synthetic: runner.provider.AI needs { runner.provider.AI } {
+  fn stream(request: str, options: Option<str>, context: Option<u64>) -> u64 fails { runner.Unsupported } {
+    if request.contains(r#""text":"think""#) { return 200 }
+    if request.contains("Read file note.txt") {
+      return runner.provider.AI.stream(request, options, .None)?
+    }
+    100
+  }
+  fn pull(mut handle: u64) -> runner.provider.Read fails { runner.Unsupported } {
+    if handle < 100 { return runner.provider.AI.pull(mut handle)? }
+    handle += 1
+    match handle {
+      101 => .Event(r#"{"type":"tool-call","name":"read","id":"call_r","input":{"path":"note.txt"}}"#)
+      102 => .Event(r#"{"type":"finish","reason":"tool-calls"}"#)
+      201 => .Event(r#"{"type":"reasoning-start","id":"r"}"#)
+      202 => .Event(r#"{"type":"reasoning-delta","id":"r","text":"thought"}"#)
+      203 => .Event(r#"{"type":"reasoning-end","id":"r"}"#)
+      204 => .Event(r#"{"type":"text-start","id":"t"}"#)
+      205 => .Event(r#"{"type":"text-delta","id":"t","text":"done"}"#)
+      206 => .Event(r#"{"type":"text-end","id":"t"}"#)
+      207 => .Event(r#"{"type":"finish","reason":"stop"}"#)
+      _ => .Eof
+    }
+  }
+  fn close(handle: u64) {
+    if handle < 100 { runner.provider.AI.close(handle) }
+  }
+}

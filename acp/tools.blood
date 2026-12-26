@@ -19,7 +19,7 @@ fn pending(call: Call, cwd: str, title: str) -> str fails { Invalid } {
   "\"toolCallId\":$id,\"name\":\"read\",\"title\":$name,\"kind\":\"read\",\"status\":\"pending\",\"locations\":$loc,\"rawInput\":$input"
 }
 
-fn tool_update(mut call: Call, session: str, cwd: str, row: runner.Publication)
+fn tool_update(mut call: Call, session: str, turn_id: str, cwd: str, row: runner.Publication)
     needs { std.sys.Stdio } fails { Invalid, std.json.Bad, std.Malformed, std.sys.IoError } {
   let data = std.json.Cursor.new(row.data)
   if data.field("sessionID")?.as_str()? != session { fail Invalid {} }
@@ -57,7 +57,7 @@ fn tool_update(mut call: Call, session: str, cwd: str, row: runner.Publication)
     call = Call {}
   } else { return }
   let sid = std.json.encode(session)
-  send("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":$sid,\"update\":{$update}}}")?
+  send("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":$sid,\"update\":{$update}${turn_meta(turn_id)}}}")?
 }
 
 pub layer Approval(request: str, cwd: str, permission: str): runner.tools.native.Host needs { Input, std.sys.Stdio } {
@@ -67,7 +67,7 @@ pub layer Approval(request: str, cwd: str, permission: str): runner.tools.native
   }
   fn wait(id: str) -> Option<str> fails { runner.tools.Unsupported } {
     if id != permission { fail runner.tools.Unsupported { reason: "unmatched permission" } }
-    wait_read(request, cwd, id) ?? fail runner.tools.Unsupported { reason: "invalid permission response" }
+    wait_read(request, cwd, id, "") ?? fail runner.tools.Unsupported { reason: "invalid permission response" }
   }
 }
 
@@ -84,7 +84,7 @@ fn validate(event: str, request: str, permission: str) fails { Invalid, std.json
       data.field("source")?.field("id")?.as_str()? != snapshot.field("call")?.field("id")?.as_str()? { fail Invalid {} }
 }
 
-fn wait_read(request: str, cwd: str, id: str) -> Option<str>
+fn wait_read(request: str, cwd: str, id: str, turn_id: str) -> Option<str>
     needs { Input, std.sys.Stdio } fails { std.json.Bad, std.Malformed, std.sys.IoError, Invalid } {
   let snapshot = std.json.Cursor.new(request)
   let session = snapshot.field("sessionID")?.as_str()?
@@ -93,8 +93,17 @@ fn wait_read(request: str, cwd: str, id: str) -> Option<str>
   let input = tool.field("input")?
   let call = Call { id: tool.field("id")?.as_str()?, input: raw(input)?, path: input.field("path")?.as_str()? }
   let fields = pending(call, cwd, call.path)?
-  let choice = ask(session, id, "{$fields}")?
+  let choice = ask(session, id, "{$fields}", turn_id)?
   if choice == "cancel" { return .None }
   let key = std.json.encode(id)
   .Some("{\"requestID\":$key,\"reply\":\"$choice\"}")
+}
+
+layer ScopedApproval(request: str, cwd: str, permission: str, turn_id: str): runner.tools.native.Host
+    needs { runner.tools.native.Host, Input, std.sys.Stdio } {
+  fn wait(id: str) -> Option<str> fails { runner.tools.Unsupported } {
+    if id != permission { fail runner.tools.Unsupported { reason: "unmatched permission" } }
+    wait_read(request, cwd, id, turn_id) ?? fail runner.tools.Unsupported { reason: "invalid permission response" }
+  }
+  ..
 }
