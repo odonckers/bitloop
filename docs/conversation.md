@@ -3,11 +3,25 @@ title: Conversation files
 description: The JSONL file botd-loop keeps a conversation in, so any program can read one, carry it on, roll it back or fork it.
 ---
 
-> **Draft specification.** Conversation file version `1`. It can change before botd's first release. The reference implementation is the `botd-loop` crate's `conversation` module.
+# Conversation files
 
-botd-loop keeps each conversation as a file of its own: plain JSONL, one entry per line, that a person can read and any program can write. botd keeps one per thread, under `$XDG_DATA_HOME/botd/conversations/<profile>/<id>.jsonl`. A phone app that links botd-loop keeps its own wherever it likes. The format is the same everywhere, so a conversation can move between programs.
+To inspect a saved `botd-loop` conversation, use `Conversation::open` and read `path_to_leaf()`. That path shows the active branch. [Build the next request](#reading) with `context()` to account for summaries and interrupted tool calls.
 
-The shape follows pi's session files. Every entry names its parent, and the newest entry is the end of the conversation. Nothing is ever rewritten: a rollback is one more line that points back at an earlier entry.
+This is the draft specification for JSONL format version `1`. The [reference implementation](../crates/botd-loop/src/conversation.rs) stores one conversation per file at a path chosen by the host. The format follows pi’s session files. [Heme replay traces](../runner/README.md#scope) have a separate schema.
+
+| Task | Operation |
+| --- | --- |
+| Continue after a crash | Back up the file, check [the last line](#a-torn-last-line), then use `Conversation::resume` before appending. |
+| Undo later turns in this file | Use `rollback(Some(turn))` to keep the named turn or `rollback(None)` to return to the header. |
+| Keep both branches | Use `fork` with a fresh path and conversation ID. Pass `Some(turn)` to stop at that turn or `None` to copy the whole active path. |
+
+Choose a turn on the active path. If the lookup returns `NoSuchTurn`, inspect that path again before [writing](#writing). Rollback leaves the original text on disk.
+
+Check recovery and branching from the repository root with the [Rust toolchain](../rust-toolchain.toml). The tests use temporary files.
+
+```sh
+cargo test --locked -p botd-loop conversation::
+```
 
 ## Lines
 
@@ -15,7 +29,7 @@ The file is UTF-8. Each line is one JSON object and ends with `\n`. Every line h
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `id` | integer | The entry's number. The header is `0`, and each later line is one more than the line before it. |
+| `id` | integer | The entry's number. The header is `0`, and new entries increment the previous ID. A fork preserves copied IDs, so gaps are possible. |
 | `parent` | integer or `null` | The entry this one continues. `null` only on the header. |
 | `type` | string | What the entry is: `header`, `turn`, `message`, `rollback` or `summary`. |
 
@@ -76,7 +90,7 @@ The next request starts from the latest summary instead of the entries before it
 
 1. Read the lines in order. A blank line is skipped.
 2. The first line that is not blank must be a `header`, or the file is not a conversation file.
-3. The **leaf** is the last line's `id`.
+3. The **leaf** is the last valid entry’s `id`.
 4. The **path** is the leaf, its parent, that entry's parent, and so on back to the header, read in the other direction. When two lines share an `id`, the later one counts.
 5. The **context**, what the model is sent, is built from the path:
    - When the path holds a `summary`, it starts with a user message, `The conversation so far, summarized by you earlier:` followed by a blank line and the summary's text, and takes only the messages after that summary.
@@ -86,7 +100,7 @@ The next request starts from the latest summary instead of the entries before it
 
 ### A torn last line
 
-A crash can cut the last line short. A reader drops a last line that does not parse, because nothing after it was ever written. A line that does not parse anywhere else makes the file unreadable.
+If an earlier entry is corrupt, stop and recover from a known good copy. A crash can cut the last line short. A reader drops a last line that does not parse, because nothing after it was ever written. A line that does not parse anywhere else makes the file unreadable.
 
 A writer that carries the file on first cuts the torn line off the file. If the last byte is then not `\n`, it writes one, so the next entry starts a line of its own.
 

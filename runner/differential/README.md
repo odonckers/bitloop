@@ -8,30 +8,39 @@ publication, terminal value and final LF.
 
 ## Run from Heme
 
-Use Linux, Git, Python 3.12, Bun 1.4.4, Blood 0.0.22 and Clang 19 on PATH.
-Set BLOOD_CC if Clang has a versioned name. Use a disposable workspace.
+For a single [offline denial](../README.md#reproduce), skip this setup. For the differential tests, prepare OpenCode and then [compare attempts](#compare-attempts).
+
+### Prepare OpenCode
+
+Use a fresh shell at the Heme root on Linux x86-64 with Git, Bash, tar, GNU coreutils, diffutils, Python 3.12, Bun 1.4.4, Blood 0.0.22 and Clang 19 on PATH.
+Set `BLOOD_CC` if Clang has a versioned name. Use a disposable workspace.
 Only fetching the pins and installing the locked dependencies need network
 access. The reference fetch is needed only if Git lacks the object.
 
 ```sh
-set -eu
+set -e
+root=$PWD
 ref=5b75f284d622fc70b12a3e6889317ff896b01575
-git cat-file -e "$ref^{commit}" 2>/dev/null || git fetch https://github.com/odonckers/heme.git "$ref"
+git cat-file -e "$ref^{commit}" 2>/dev/null || git fetch --depth=1 https://github.com/odonckers/heme.git "$ref"
 lab=$(mktemp -d)
 fork="$lab/opencode"
 pin=1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
 git init -q "$fork"
 git -C "$fork" fetch --depth=1 https://github.com/odonckers/opencode.git "$pin"
 git -C "$fork" checkout -q --detach "$pin"
-mkdir "$lab/home"
-export HOME="$lab/home" TMPDIR="$lab"
+cmp runner/LICENSE.opencode "$fork/LICENSE"
 (cd "$fork" && bun install --frozen-lockfile --ignore-scripts --filter '@opencode/core')
-(cd runner && blood check && blood test --engine vm)
+```
+
+Keep `$root`, `$lab` and `$fork` in this shell. Leave the fork clean. The drivers check its commit and some refuse any untracked file. If the license comparison fails, stop and verify the checkout and notice. Use a new disposable directory to retry.
+
+### Compare attempts
+
+```sh
 python3 -B runner/differential/check.py "$fork"
 ```
 
-At Heme `bc9b852e4f0e2d9ab91dc7303ad7bb7feb65dee2`, all 202 measured
-tapes match. Of the originals, 191 match and 11 must exit 1 with empty
+Expect all 202 measured tapes to match. Of the originals, 191 match and 11 must exit 1 with empty
 stdout and the missing field in stderr. An unexpected acceptance fails too.
 
 | Field | Source before settlement | Originals requiring the field |
@@ -66,13 +75,27 @@ stdout and the missing field in stderr. An unexpected acceptance fails too.
   or Cause with JSON.stringify. No sorting, timestamp substitution, whitespace
   cleanup or ID rewriting occurs during comparison.
 
+### Check step and permission events
+
+After [setup](#prepare-opencode), compare a native attempt directly with SessionStep. Then check that an interrupted permission prompt produces the same bytes as the fork. Run from the Heme root.
+
+```sh
+(cd runner && blood build -o "$lab/step")
+(cd "$fork/packages/core" && RUNNER="$lab/step" bun --no-install run - < "$root/runner/oracles/step/compare.mjs")
+python3 -B runner/oracles/step/held.py "$fork" "$root/compatibility/opencode"
+```
+
+The second check reports `edit`, `denied` and `interrupted` separately.
+
 ## Separate full-session regression
+
+After [setup](#prepare-opencode), run from the Heme root.
 
 ```sh
 python3 -B runner/differential/check.py "$fork" --reasoning
 ```
 
-This check failed at the original base bc9b852e. With a reasoning block before the text response, byte 8261 (line 8) differed. The outer driver now emits session.reasoning.delta as ephemeral, exactly as OpenCode does. The check passes with no normalization.
+The full trace must include an ephemeral `session.reasoning.delta` before the text response. Compare bytes without normalization.
 
 A separate prompt supplies the prepared model, system, tools, maxTokens,
 http, affinity and instruction delta. Blood gets the target prompt, then
@@ -98,5 +121,3 @@ packages/core/test/session-runner.test.ts setup in temporary space.
 
 For a pin change, review the license, source paths and adapter boundaries.
 Compare old and new inputs and raw traces before updating any input digest.
-Revert this directory to roll back. This adds no runtime dependency and
-leaves the Rust and Swift fallbacks intact.

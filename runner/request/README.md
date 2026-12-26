@@ -1,9 +1,6 @@
 # Local model requests
 
-This is the deterministic request boundary of OpenCode's session runner. It has no
-I/O, tool executor, provider connection, decision authority or durable state. It
-can be imported under `runner.request` in a Blood 0.0.22 package. The Rust
-fallbacks remain in place.
+Use `runner.request` to prepare a model request or map a tool result. [Compare requests](#reproduction) with the pinned SessionModelRequest implementation. The host still owns I/O, provider connections, tool execution, decisions and durable state.
 
 ## Source map
 
@@ -100,37 +97,14 @@ executor. Integrating native calls requires forwarding path, save, aliases
 and preview metadata through the permission service, avoiding duplicate
 prompts, handling ordinary failures and passing successful values into step
 settlement. The outer history projector handles a single local success and
-rejects failed continuations. This slice does not alter those paths.
+rejects failed continuations.
 
 ## Reproduction
 
-Run in a disposable working directory outside both checkouts. Use Bun 1.4.4,
-Blood 0.0.22, Clang 19, Python 3 and a populated Bun cache matching bun.lock.
-Set BUN_CACHE to that cache directory and HEME to this checkout with the
-pins available. The file comparison also uses GNU timeout. After fetching
-the pinned sources, the oracles use only local fixtures.
+Complete the [OpenCode setup](../differential/README.md#prepare-opencode). In the same shell, from the Heme root, run
 
 ```sh
-export HEME=/absolute/path/to/heme
-pin=1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
-git clone --no-checkout https://github.com/odonckers/opencode.git oracle
-git -C oracle checkout --detach "$pin"
-git -C oracle fetch --depth=1 https://github.com/anomalyco/opencode.git "$pin"
-test "$(git -C oracle rev-parse FETCH_HEAD)" = "$pin"
-(cd oracle && bun install --frozen-lockfile --ignore-scripts --offline --cache-dir "$BUN_CACHE" --filter @opencode/core)
-git -C "$HEME" fetch origin 5b75f284d622fc70b12a3e6889317ff896b01575 bc9b852e4f0e2d9ab91dc7303ad7bb7feb65dee2 6fe28e50bf0a47cd96a0e498749f8b1da79f641b
-bash "$HEME/runner/request/verify.sh" oracle "$HEME"
-bash "$HEME/runner/request/verify-files.sh" oracle
-```
-
-The first verifier creates a temporary package with a disposable HOME. It checks the
-source pin, working tree, license and tool versions, then runs the following
-commands in that package.
-
-```sh
-blood check
-blood test --engine vm
-blood build runner.main -o compare
+(cd "$lab" && bash "$root/runner/request/verify.sh" "$fork" "$root")
 ```
 
 The retained `request-check.*/rows.jsonl` contains arrays of operation,
@@ -158,6 +132,13 @@ tool history, affinity and budget cases), nine system arrays, four snapshot
 calls captured from the runner and twelve Exit mappings including a mixed
 cause. Twelve additional VM tests cover contracts and rejection.
 
+For the separate file comparison, run
+
+```sh
+git fetch --depth=1 https://github.com/odonckers/heme.git bc9b852e4f0e2d9ab91dc7303ad7bb7feb65dee2 6fe28e50bf0a47cd96a0e498749f8b1da79f641b
+(cd "$lab" && bash "$root/runner/request/verify-files.sh" "$fork")
+```
+
 The second verifier exports runner base `bc9b852e4f0e2d9ab91dc7303ad7bb7feb65dee2`
 and tools prototype `6fe28e50bf0a47cd96a0e498749f8b1da79f641b` into a
 disposable directory. It overlays this request module and compiles both
@@ -183,7 +164,7 @@ permission service, model request runtime and step. Provider events come
 from TestLLM. No real provider, shell tool or botd transport runs. This
 does not qualify a fully Blood outer loop.
 
-Before replacing a fallback, independently qualify each remaining boundary.
+These checks leave several boundaries open.
 
 - Compare stored transcript replay, media repair and limits, native metadata,
   context overflow recovery and project discovery.
@@ -195,6 +176,3 @@ Before replacing a fallback, independently qualify each remaining boundary.
 - Qualify actual tool, permission and provider integrations, event ordering,
   finish and recovery paths separately. No live transport, credential handling,
   ACP, Wire or scheduling is supplied here.
-
-Rollback by omitting this slice or reverting its cherry-pick. No package
-manifest, Rust target, persisted format or launch path changes.

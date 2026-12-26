@@ -1,5 +1,7 @@
 # Session usage
 
+Use `record` to price a response and `add` to combine priced results. [Check the totals](#reproduce) against OpenCode with synthetic inputs.
+
 The Blood module `runner.usage` ports [SessionUsage](https://github.com/odonckers/opencode/blob/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac/packages/core/src/session/usage.ts).
 Both the fork and [upstream](https://github.com/anomalyco/opencode/commit/1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac)
 use commit `1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac`.
@@ -26,17 +28,14 @@ Blood's JSON encoder supplies the digits. The serializer removes integral `.0` a
 
 ## Reproduce
 
-Run from the Heme root in Bash on Linux x86-64 with npm, Git, Clang 19 and Blood 0.0.22 on PATH.
-The compiler archive `blood-0.0.22-linux-x86_64.tar.gz` from anomalyco/blood v0.0.22 has SHA-256
-`f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b`
-per botd `1065fdfe7819180f5057f168448a0711cd7507e4`, .github/workflows/botd-ci.yml.
+Complete the [OpenCode setup](differential/README.md#prepare-opencode). In the same shell from the Heme root run
 
-```bash
+```sh
+(
 set -eu
-R="$PWD/runner"
-lab=$(mktemp -d)
-cd "$lab"
-blood --version
+R="$root/runner"
+work=$(mktemp -d)
+cd "$work"
 blood new runner --lib
 cp "$R/usage.blood" "$R/usage_test.blood" runner/
 cp "$R/oracles/usage/main.blood.txt" runner/lib.blood
@@ -48,26 +47,17 @@ cp "$R/oracles/usage/main.blood.txt" runner/lib.blood
   blood lint
   blood build runner.main -o ../usage
 )
-git init -q source
-git -C source fetch --depth=2 https://github.com/odonckers/opencode 1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
-git -C source checkout -q FETCH_HEAD
-mkdir home
-export HOME="$lab/home"
-npm install --ignore-scripts --save-exact @oven/bun-linux-x64@1.4.4 effect@4.1.0
-mkdir -p node_modules/@opencode
-ln -s ../../source/packages/{ai,core,schema} node_modules/@opencode/
-export PATH="$lab/node_modules/@oven/bun-linux-x64/bin:$PATH"
-cd source
+cd "$fork"
 bun --no-install test ./packages/core/test/session-usage.test.ts
-bun --no-install "$R/oracles/usage/compare.ts" ../usage
+bun --no-install "$R/oracles/usage/compare.ts" "$work/usage"
+)
 ```
 
-Six Blood tests passed on each engine. Three fork tests passed. The native executable matched 1,116 records and 1,115 sums, including context resizing, cache ties, tier precedence, signed fractional prices and exponent boundaries.
+Expect the native executable to match 1,116 records and 1,115 sums, including context resizing, cache ties, tier precedence, signed fractional prices and exponent boundaries.
 
 ## Qualification and rollback
 
 - The JSON adapter assumes the shapes above. Malformed input, duplicate keys, nonfinite values, overflow and Money schema exceptions remain unqualified. Cursor defaults can hide invalid fields. Validate before calling.
-- This comparison covers the session usage module. Full turn event sequencing, provider adapters and runner integration require separate qualification. No provider calls or Rust bridge are involved here.
-- Integrate the module and tests into the runner package. Revert the cherry-pick and any caller wiring to roll back. The existing Rust fallback is unchanged.
+- This comparison covers the session usage module. Full turn event sequencing, provider adapters and runner integration require separate qualification. If the totals differ, check tier selection and numeric serialization before updating a fixture.
 
 See the shared [OpenCode MIT notice](LICENSE.opencode).
